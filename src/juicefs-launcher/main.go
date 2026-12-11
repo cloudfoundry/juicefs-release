@@ -38,6 +38,7 @@ type config struct {
 	} `json:"blobstore"`
 	Volume struct {
 		Name, MountPoint, CacheDir, Subdir string
+		CacheSizeMiB                       uint64 `json:"cacheSizeMiB"`
 	} `json:"volume"`
 }
 
@@ -140,6 +141,8 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 		return err
 	}
 	var cfg config
+	// The broker mount and older driver configs omit the cache size.
+	cfg.Volume.CacheSizeMiB = 1024
 	if err = json.Unmarshal(contents, &cfg); err != nil {
 		return err
 	}
@@ -168,7 +171,7 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 	case "format":
 		args = []string{"format", "--no-update", "--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket, metaURL, cfg.Volume.Name}
 	case "mount":
-		args = []string{"mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", "1024", "--backup-meta", "0", "--no-usage-report", metaURL, cfg.Volume.MountPoint}
+		args = []string{"mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", "0", "--no-usage-report", metaURL, cfg.Volume.MountPoint}
 	case "quota":
 		if len(extra) != 3 || !strings.HasPrefix(extra[0], "/cf-volumes/") || strings.Contains(extra[0], "..") {
 			return fmt.Errorf("quota requires instance path, capacity and inodes")

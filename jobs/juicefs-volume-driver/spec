@@ -27,3 +27,6 @@ properties:
   juicefs.driver.cache_root:
     description: Root directory for per-volume local caches on the cell.
     default: /var/vcap/data/juicefs-volume-driver/cache
+  juicefs.driver.cache_size_mib:
+    description: Local disk read cache size in MiB per mounted volume on each cell. Set to 0 to disable the disk cache.
+    default: 1024
