@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/cloudfoundry/juicefs-release/src/juicefs-launcher/fakes"
@@ -65,6 +66,19 @@ var _ = Describe("Launching JuiceFS", func() {
 		_, args, _, _ := runner.RunArgsForCall(0)
 		Expect(args).To(ContainElements("--foreground", "--subdir", "/cf-volumes/instance", "--no-usage-report", "/mount"))
 	})
+	DescribeTable("passes the configured disk cache size to mount", func(volume, expected string) {
+		data := `{"metadata":{"type":"postgres","host":"db","user":"user","database":"jfs"},"storage":{"type":"s3","bucket":"https://bucket.example"},"volume":` + volume + `}`
+		Expect(os.WriteFile(path, []byte(data), 0600)).To(Succeed())
+		Expect(runWith("mount", path, runner, signals, func() error { return nil })).To(Succeed())
+		_, args, _, _ := runner.RunArgsForCall(0)
+		i := slices.Index(args, "--cache-size")
+		Expect(i).To(BeNumerically(">=", 0))
+		Expect(args[i+1]).To(Equal(expected))
+	},
+		Entry("existing configuration", `{}`, "1024"),
+		Entry("larger per-volume cache", `{"cacheSizeMiB":4096}`, "4096"),
+		Entry("disabled disk cache", `{"cacheSizeMiB":0}`, "0"),
+	)
 	It("applies quotas with all requested limits", func() {
 		Expect(launch("quota", "/cf-volumes/instance", "2", "100")).To(Succeed())
 		_, args, _, _ := runner.RunArgsForCall(0)

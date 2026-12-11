@@ -85,7 +85,9 @@ in its supervised mount launcher on `spec.bootstrap` before mounting (`juicefs.v
 left unchanged; backend errors fail startup. CF mounts leave initialization
 disabled. Initialization cannot use `post-start`, because BOSH requires the
 mount and broker to be healthy before running that hook.
-Each mount has its own ephemeral local cache.
+Each mount has its own ephemeral local cache. Configure the per-volume cache on
+Diego cells with `juicefs.driver.cache_size_mib`; see the
+[runtime-config guide](deployment/runtime-configs/README.md#local-read-cache).
 All mounts of this volume
 must use those same backends. Clients connect directly to
 `https://blobstore.service.juicefs.internal:4443/admin/`, resolved using BOSH DNS

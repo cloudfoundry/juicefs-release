@@ -26,6 +26,23 @@ bosh deploy -n -d cf <(bosh manifest -d cf)
 Updating the runtime-config records the configuration on the director;
 redeploying CF installs or updates the addon jobs on the cells.
 
+### Local read cache
+
+Each mounted volume on a Diego cell has its own local disk cache. To change its
+size, set `properties` on the `juicefs-volume-driver` **job** in the runtime-config.
+For example, to allow 4 GiB per volume:
+
+```yaml
+properties:
+  juicefs:
+    driver:
+      cache_size_mib: 4096
+```
+
+The default is `1024` MiB; `0` disables the local disk cache. Budget cell disk
+space across all volumes mounted there. The setting takes effect when the driver
+mounts a volume and does not change the broker mount or service plan quotas.
+
 ### Azure managed identities
 
 Apply [`operations/use-azure-managed-identities.yml`](operations/use-azure-managed-identities.yml)
