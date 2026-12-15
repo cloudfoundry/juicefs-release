@@ -1,4 +1,5 @@
 config/private.yml
+gha-creds-*.json
 blobs
 final_blobs/
 bosh.env

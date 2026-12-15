@@ -12,6 +12,9 @@ The vendored package locks live in `packages/nginx_webdav/spec.lock`,
 and `packages/golang-1.25-linux/spec.lock`.
 Their build indexes in `.final_builds/` are tracked; package blobs are stored in
 the GCS release blobstore.
+Cut final releases from `main` with the Final BOSH release workflow: prepare the
+metadata PR, merge it, then publish the same version. See
+[`README.md#final-releases`](README.md#final-releases) for GCS and GitHub setup.
 Run `git submodule update --init --recursive` after cloning. Upstream Go submodules use
 `pre_packaging` hooks to run `go mod vendor` in BOSH's temporary source copy.
 Use Go 1.25, Git, and OpenSSL for local release creation; Devbox can provide these
