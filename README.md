@@ -28,6 +28,31 @@ through an app endpoint, restarts the app, and confirms the GUID persists.
 See [acceptance testing](docs/acceptance-testing.md) for runner setup, local
 execution, and reports.
 
+## Final releases
+
+Use the [Final BOSH release workflow](.github/workflows/final-release.yml) on
+`main`. Run **prepare** with an unused `X.Y.Z` version. It uploads new BOSH job
+and package builds to GCS and opens a PR with the generated release manifest
+and indexes. Review and merge that PR, then run **publish** with the same
+version. The publish run rebuilds the tarball from the committed BOSH manifest
+and publishes `vX.Y.Z` with the tarball and its SHA-256 checksum. The tag points
+to the commit that added the manifest to `main`.
+
+### One-time setup
+
+- Configure the GitHub Actions environment `final-release` for `main`. Set
+  its variables `RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full
+  `projects/.../locations/global/workloadIdentityPools/.../providers/...`
+  resource name) and `RELEASE_GCP_SERVICE_ACCOUNT` (the service account email).
+- Configure Google Workload Identity Federation to allow that workflow on
+  `main` in `cloudfoundry/juicefs-release` to impersonate the service account.
+  On `juicefs-release-blobs`, it needs `storage.buckets.get`,
+  `storage.objects.get`, and `storage.objects.create`. The blobs must be
+  publicly readable so publish runs and fresh clones can download them.
+- Enable **Allow GitHub Actions to create and approve pull requests** in the
+  repository's Actions settings. If the bot-created PR's acceptance checks
+  need a maintainer's approval to run, approve the run from the PR.
+
 ## Architecture
 
 ```text
