@@ -8,10 +8,16 @@ It provisions and binds a volume to an app, writes a random value to a file,
 restarts the app, and verifies the value is still available. This exercises the
 service broker, volume driver, and persistence across app restarts.
 
-CI also enables a tiny, read-only Git fixture on the existing WebDAV server
+CI also enables a tiny, read-only Git smart HTTP fixture on the existing blobstore
 with `deployment/operations/misc/enable-git-credential-fixture.yml`. The fixture
 has its own Basic Auth credential. The errand passes that credential to the
 bound app as `TEST_GIT_PASSWORD`, along with the fixture URL and CA.
+The cell job uses its regular repository allowlist with the lab's existing
+`blobstore.service.juicefs.internal` BOSH DNS alias for the fixture URL.
+NGINX authenticates requests and proxies them over a local Unix socket to
+`git http-backend`. The backend accepts upload-pack discovery and fetch only;
+pushes and static repository reads are disabled. The cell daemon fetches and
+checks out with go-git, without a native Git executable on the cell.
 
 The app binds a second JuiceFS instance at `/workspace` with `worktree: true`.
 The cell driver starts the packaged `worktreed` daemon and exposes its Unix
@@ -30,7 +36,7 @@ then resumes it through MCP after restart and reads the persisted edit. The
 original `/data` binding still tests ordinary volume persistence across restart.
 The daemon's Ginkgo suite uses a Counterfeiter
 checkout fake; `internal/testapp` also exercises the real Git pipeline against
-a local TLS-protected copy of the fixture.
+a local TLS-protected copy of the smart HTTP fixture.
 
 The workflow can also be run locally from a disposable environment. Its commands
 are in [`scripts/acceptance/run`](../scripts/acceptance/run).

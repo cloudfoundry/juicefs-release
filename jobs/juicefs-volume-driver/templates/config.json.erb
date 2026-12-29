@@ -24,12 +24,7 @@
     metadata: metadata,
     storage: volume.p('juicefs.storage').merge('caFile' => '/var/vcap/jobs/juicefs-volume-driver/config/webdav-ca.crt'),
     writebackTimeoutSeconds: writeback_timeout,
+    worktreeRepositories: p('juicefs.driver.worktree_repositories'),
     volume: {name: volume.p('juicefs.volume.name'), mountPoint: p('juicefs.driver.mount_root'), cacheDir: p('juicefs.driver.cache_root'), cacheSizeMiB: cache_size_mib, writeback: writeback, metadataCache: metadata_cache, subdir: ''}
   }
-  repositories = p('juicefs.driver.worktree_repositories').dup
-  if p('juicefs.driver.worktree_fixture')
-    fixture = link('git_fixture')
-    repositories['fixture'] = "https://#{fixture.p('blobstore.hostname')}:#{fixture.p('blobstore.port')}/git-fixture/repo.git"
-  end
-  config[:worktreeRepositories] = repositories
 %><%= JSON.generate(config) %>

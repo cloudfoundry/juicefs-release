@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source /var/vcap/packages/golang-1.25-linux/bosh/compile.env
+export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0
+install -d "$BOSH_INSTALL_TARGET/bin" "$BOSH_INSTALL_TARGET/git"
+dpkg-deb -x "$BOSH_COMPILE_TARGET/git.deb" "$BOSH_INSTALL_TARGET/git"
+cd "$BOSH_COMPILE_TARGET/juicefs-acceptance-tests"
+go build -mod=vendor -trimpath -o "$BOSH_INSTALL_TARGET/bin/git-fixture" ./cmd/git-fixture

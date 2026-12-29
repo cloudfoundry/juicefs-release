@@ -30,8 +30,9 @@ http {
     location /git-fixture/ {
       auth_basic "Git acceptance fixture";
       auth_basic_user_file /var/vcap/jobs/blobstore/config/git-users;
-      alias /var/vcap/data/blobstore/git-fixture/;
-      limit_except GET { deny all; }
+      proxy_pass http://unix:/var/vcap/data/blobstore/git-fixture.sock;
+      proxy_set_header Authorization "";
+      proxy_set_header Git-Protocol $http_git_protocol;
     }
 <% end -%>
   }

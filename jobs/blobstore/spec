@@ -12,6 +12,7 @@ templates:
   git-fixture.erb: bin/git-fixture
 packages:
 - nginx_webdav
+- git-fixture
 provides:
 - name: blobstore
   type: webdav

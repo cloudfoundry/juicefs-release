@@ -11,11 +11,16 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 )
 
 const (
@@ -60,17 +65,9 @@ func raw(v any) json.RawMessage {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
-func gitEnv() []string {
-	env := os.Environ()
-	for i := 0; i < len(env); {
-		key, _, _ := strings.Cut(env[i], "=")
-		if (strings.HasPrefix(key, "GIT_") && key != "GIT_EXEC_PATH") || strings.HasPrefix(key, "TEST_") || strings.HasPrefix(key, "WORKTREED_ASKPASS_") {
-			env = append(env[:i], env[i+1:]...)
-		} else {
-			i++
-		}
-	}
-	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
+func init() {
+	// An allowlisted URL must not redirect either a public fetch or an authenticated fetch.
+	client.InstallProtocol("https", githttp.NewClientWithOptions(nil, &githttp.ClientOptions{RedirectPolicy: githttp.NoFollowRedirects}))
 }
 
 type Config struct {
@@ -343,20 +340,6 @@ func Run(ctx context.Context, path string) error {
 	return Serve(ctx, l, cfg, backend)
 }
 
-// Askpass supplies Git's child process with the credential for the active clone.
-func Askpass(prompt string) bool {
-	key := "WORKTREED_ASKPASS_PASSWORD"
-	if strings.HasPrefix(prompt, "Username") {
-		key = "WORKTREED_ASKPASS_USER"
-	}
-	value := os.Getenv(key)
-	if value == "" {
-		return false
-	}
-	fmt.Println(value)
-	return true
-}
-
 func receive(ctx context.Context, inbox *net.UnixListener, repo *url.URL) (CredentialRecord, error) {
 	c, err := inbox.AcceptUnix()
 	_ = inbox.Close() // Unlink after the first connection, including invalid submissions.
@@ -389,27 +372,34 @@ func (g Git) Checkout(ctx context.Context, repo, sha, worktree string, credentia
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	args := []string{"-c", "credential.helper=", "-c", "http.followRedirects=false"}
+	options := &git.CloneOptions{URL: repo, NoCheckout: true}
 	if g.CAFile != "" {
-		args = append(args, "-c", "http.sslCAInfo="+g.CAFile)
+		options.CABundle, err = os.ReadFile(g.CAFile)
+		if err != nil {
+			return fmt.Errorf("read repository CA: %w", err)
+		}
 	}
-	cmd := exec.CommandContext(ctx, "git", append(args, "clone", "--no-checkout", "--", repo, tmp)...)
-	cmd.Env = append(gitEnv(), "LC_ALL=C", "GIT_ASKPASS="+exe, "WORKTREED_ASKPASS_PASSWORD="+credential.Password, "WORKTREED_ASKPASS_USER="+credential.Username)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		if credential.Username == "" && (strings.Contains(string(out), "could not read Username") || strings.Contains(string(out), "Authentication failed")) {
+	if credential.Username != "" {
+		options.Auth = &githttp.BasicAuth{Username: credential.Username, Password: credential.Password}
+	}
+	r, err := git.PlainCloneContext(ctx, tmp, false, options)
+	if err != nil {
+		if credential.Username == "" && errors.Is(err, transport.ErrAuthenticationRequired) {
 			return ErrAuthentication
 		}
 		return errors.New("Git clone failed")
 	}
-	cmd = exec.CommandContext(ctx, "git", "-C", tmp, "checkout", "--detach", sha)
-	cmd.Env = gitEnv()
-	if cmd.Run() != nil {
+	w, err := r.Worktree()
+	if err != nil {
+		return err
+	}
+	commit := plumbing.NewHash(sha)
+	if _, err := r.CommitObject(commit); err != nil {
+		return errors.New("requested Git commit not found")
+	}
+	if err := w.Checkout(&git.CheckoutOptions{Hash: commit}); err != nil {
 		return errors.New("Git checkout failed")
 	}
 	return os.Rename(tmp, worktree)

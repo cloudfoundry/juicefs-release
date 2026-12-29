@@ -11,12 +11,6 @@ import (
 )
 
 func main() {
-	if len(os.Args) == 2 && os.Getenv("GIT_ASKPASS") != "" {
-		if !worktreed.Askpass(os.Args[1]) {
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) != 2 {
 		log.Fatal("usage: worktreed CONFIG.json")
 	}

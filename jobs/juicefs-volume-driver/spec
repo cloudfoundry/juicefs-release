@@ -21,16 +21,10 @@ consumes:
 - name: juicefs_volume
   type: juicefs_mount
   properties: [juicefs.volume.name, juicefs.metadata, juicefs.storage]
-- name: git_fixture
-  type: webdav
-  optional: true
 properties:
   juicefs.driver.worktree_repositories:
     description: Operator-approved HTTPS Git repositories by alias. Empty disables worktreed for ordinary volume bindings.
     default: {}
-  juicefs.driver.worktree_fixture:
-    description: Enable the repository linked from the WebDAV acceptance fixture.
-    default: false
   juicefs.driver.mount_root:
     description: Root directory for per-volume JuiceFS FUSE mounts on the cell.
     default: /var/vcap/data/juicefs-volume-driver/mounts

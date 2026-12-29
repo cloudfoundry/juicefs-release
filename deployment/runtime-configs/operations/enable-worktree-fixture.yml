@@ -1,9 +1,3 @@
 - type: replace
-  path: /addons/name=juicefs-volume-driver/jobs/name=juicefs-volume-driver/properties?
-  value:
-    juicefs:
-      driver:
-        worktree_fixture: true
-- type: replace
-  path: /addons/name=juicefs-volume-driver/jobs/name=juicefs-volume-driver/consumes/git_fixture?
-  value: {from: blobstore, deployment: juicefs}
+  path: /addons/name=juicefs-volume-driver/jobs/name=juicefs-volume-driver/properties?/juicefs?/driver?/worktree_repositories?/fixture?
+  value: https://blobstore.service.juicefs.internal:4443/git-fixture/repo.git

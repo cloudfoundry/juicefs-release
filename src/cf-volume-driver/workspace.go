@@ -60,7 +60,6 @@ func (d *driver) startWorkspace(id, volume, clientRoot string) (_ *workspaceProc
 		return nil, err
 	}
 	cmd := exec.Command(worktreePackage+"/bin/worktreed", path)
-	cmd.Env = append(os.Environ(), "PATH="+worktreePackage+"/git/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin", "GIT_EXEC_PATH="+worktreePackage+"/git/usr/lib/git-core")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {

@@ -19,8 +19,10 @@ tools but is optional. Run `bosh create-release --force` when they are already o
 `PATH`, or `devbox run -- bosh create-release --force` to use the declared versions.
 Release creation needs module network access or a populated module cache;
 compilation VMs receive the generated vendor trees and build offline.
-The amd64 `worktreed` package also uses curl at release creation to fetch
-checksum-pinned Git and fuse-overlayfs distributions, then builds offline.
+At release creation, the amd64 `worktreed` and `git-fixture` packages use curl
+to fetch checksum-pinned fuse-overlayfs and Git distributions, respectively,
+then build offline. The cell daemon uses vendored go-git; native Git serves
+the optional smart HTTP fixture on the blobstore VM.
 See the [worktree runtime settings](deployment/runtime-configs/README.md#singleton-worktrees).
 Release-owned Go modules check in their vendor directories, go.mod/go.sum,
 and Counterfeiter-generated fakes. Use Ginkgo v2/Gomega for behavioral suites.

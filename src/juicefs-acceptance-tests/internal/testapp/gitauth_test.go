@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudfoundry/juicefs-release/src/juicefs-acceptance-tests/internal/gitfixture"
 	"github.com/cloudfoundry/juicefs-release/src/juicefs-acceptance-tests/internal/worktreed"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("the Git credential flow", func() {
-	It("runs the actual MCP skill, helper and Git checkout against a TLS-protected dumb HTTP repository", func(ctx SpecContext) {
+	It("runs the actual MCP skill, helper and go-git checkout against a TLS-protected smart HTTP repository", func(ctx SpecContext) {
 		for _, bin := range []string{"git", "nc", "bash"} {
 			if _, err := exec.LookPath(bin); err != nil {
 				Skip(bin + " is required for the local Git auth integration test")
@@ -30,7 +31,7 @@ var _ = Describe("the Git credential flow", func() {
 		Expect(err).NotTo(HaveOccurred())
 		var lines []string
 		for _, line := range strings.Split(string(fixture), "\n") {
-			if !strings.HasPrefix(line, "<%") {
+			if !strings.HasPrefix(line, "<%") && !strings.HasPrefix(line, "chown ") {
 				lines = append(lines, line)
 			}
 		}
@@ -40,7 +41,12 @@ var _ = Describe("the Git credential flow", func() {
 		Expect(err).NotTo(HaveOccurred(), string(output))
 		const password = "only-for-local-test"
 		authorized, unauthorized := make(chan struct{}, 32), make(chan struct{}, 32)
-		h := http.FileServer(http.Dir(dir))
+		gitExecPath, err := exec.CommandContext(ctx, "git", "--exec-path").Output()
+		Expect(err).NotTo(HaveOccurred())
+		backend := filepath.Join(strings.TrimSpace(string(gitExecPath)), "git-http-backend")
+		Expect(backend).To(BeAnExistingFile())
+		h := gitfixture.Handler(backend, filepath.Join(dir, "git-fixture"))
+		uploads := make(chan struct{}, 32)
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			u, p, ok := r.BasicAuth()
 			if !ok || u != "git-fixture" || p != password {
@@ -50,6 +56,9 @@ var _ = Describe("the Git credential flow", func() {
 				return
 			}
 			authorized <- struct{}{}
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+				uploads <- struct{}{}
+			}
 			h.ServeHTTP(w, r)
 		}))
 		DeferCleanup(server.Close)
@@ -66,5 +75,15 @@ var _ = Describe("the Git credential flow", func() {
 		Expect(strings.TrimSpace(string(output))).To(Equal(worktreed.Commit))
 		Expect(unauthorized).To(Receive())
 		Expect(authorized).To(Receive())
+		Expect(uploads).To(Receive())
+		for _, suffix := range []string{"/info/refs?service=git-receive-pack", "/HEAD"} {
+			r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/git-fixture/repo.git"+suffix, nil)
+			Expect(err).NotTo(HaveOccurred())
+			r.SetBasicAuth("git-fixture", password)
+			response, err := server.Client().Do(r)
+			Expect(err).NotTo(HaveOccurred())
+			response.Body.Close()
+			Expect(response.StatusCode).To(Equal(http.StatusNotFound))
+		}
 	}, SpecTimeout(90*time.Second))
 })

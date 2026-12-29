@@ -1,0 +1,10 @@
+---
+name: git-fixture
+dependencies:
+- golang-1.25-linux
+files:
+- juicefs-acceptance-tests/go.mod
+- juicefs-acceptance-tests/go.sum
+- juicefs-acceptance-tests/vendor/modules.txt
+- juicefs-acceptance-tests/internal/gitfixture/*.go
+- juicefs-acceptance-tests/cmd/git-fixture/*.go
