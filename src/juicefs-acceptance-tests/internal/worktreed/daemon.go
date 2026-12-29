@@ -31,7 +31,7 @@ const (
 
 type message struct {
 	Version string          `json:"jsonrpc"`
-	ID      int             `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -163,7 +163,7 @@ func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout)
 		if err := dec.Decode(&m); err != nil {
 			return err
 		}
-		if m.ID == 0 {
+		if m.ID == nil {
 			continue
 		}
 		out := message{Version: "2.0", ID: m.ID}

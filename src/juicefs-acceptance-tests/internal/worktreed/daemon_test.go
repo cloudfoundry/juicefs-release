@@ -2,6 +2,9 @@ package worktreed_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +27,29 @@ var _ = Describe("the worktree MCP daemon", func() {
 	BeforeEach(func() {
 		ttl = 5 * time.Minute
 	})
+
+	It("echoes string and zero request IDs without responding to notifications", func(ctx SpecContext) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(conn.Close)
+		deadline, _ := ctx.Deadline()
+		Expect(conn.SetDeadline(deadline)).To(Succeed())
+		dec := json.NewDecoder(conn)
+		for i, id := range []string{`"startup"`, `0`} {
+			method := "initialize"
+			if i == 1 {
+				_, err = io.WriteString(conn, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+				Expect(err).NotTo(HaveOccurred())
+				method = "tools/list"
+			}
+			_, err = io.WriteString(conn, `{"jsonrpc":"2.0","id":`+id+`,"method":"`+method+`"}`+"\n")
+			Expect(err).NotTo(HaveOccurred())
+			var reply struct{ ID, Result json.RawMessage }
+			Expect(dec.Decode(&reply)).To(Succeed())
+			Expect(string(reply.ID)).To(Equal(id))
+			Expect(reply.Result).NotTo(BeEmpty())
+		}
+	}, SpecTimeout(10*time.Second))
 	JustBeforeEach(func() {
 		dir := GinkgoT().TempDir()
 		socket, root = filepath.Join(dir, "mcp.sock"), filepath.Join(dir, "worktrees")

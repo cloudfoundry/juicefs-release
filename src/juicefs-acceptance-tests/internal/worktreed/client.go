@@ -42,14 +42,15 @@ func (c *Client) Close() error { return c.c.Close() }
 
 func (c *Client) call(method string, params, out any) error {
 	c.id++
-	if err := c.enc.Encode(message{Version: "2.0", ID: c.id, Method: method, Params: raw(params)}); err != nil {
+	id := raw(c.id)
+	if err := c.enc.Encode(message{Version: "2.0", ID: id, Method: method, Params: raw(params)}); err != nil {
 		return err
 	}
 	var m message
 	if err := c.dec.Decode(&m); err != nil {
 		return err
 	}
-	if m.Version != "2.0" || m.ID != c.id || m.Error != nil {
+	if m.Version != "2.0" || string(m.ID) != string(id) || m.Error != nil {
 		return errors.New("MCP request rejected")
 	}
 	if out == nil {
