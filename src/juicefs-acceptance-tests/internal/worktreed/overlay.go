@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 // Overlay keeps checked out bases local and persists per-worktree changes and
@@ -158,8 +159,31 @@ func writeIdentity(state *os.Root, record string, id identity) error {
 	return state.Rename(tmp, record)
 }
 
-func (o *Overlay) Close() {
-	for i := len(o.mounts) - 1; i >= 0; i-- {
-		_ = syscall.Unmount(o.mounts[i], 0)
+func (o *Overlay) Close() error {
+	return o.closeMounts(syscall.Unmount, func() { time.Sleep(250 * time.Millisecond) })
+}
+
+func (o *Overlay) closeMounts(unmount func(string, int) error, retry func()) error {
+	for len(o.mounts) > 0 {
+		var errs error
+		for i := len(o.mounts) - 1; i >= 0; i-- {
+			path := o.mounts[i]
+			err := unmount(path, 0)
+			switch {
+			case err == nil, errors.Is(err, syscall.EINVAL), errors.Is(err, syscall.ENOENT):
+				o.mounts = append(o.mounts[:i], o.mounts[i+1:]...)
+			case errors.Is(err, syscall.EBUSY), errors.Is(err, syscall.EINTR):
+				// Diego may still be releasing its bind mounts. Keep serving FUSE.
+			default:
+				errs = errors.Join(errs, fmt.Errorf("unmount worktree %s: %w", path, err))
+			}
+		}
+		if errs != nil {
+			return errs
+		}
+		if len(o.mounts) > 0 {
+			retry()
+		}
 	}
+	return nil
 }

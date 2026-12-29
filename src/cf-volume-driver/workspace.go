@@ -14,9 +14,10 @@ import (
 const worktreePackage = "/var/vcap/packages/worktreed"
 
 type workspaceProcess struct {
-	view string
-	cmd  *exec.Cmd
-	done chan struct{}
+	view    string
+	cmd     *exec.Cmd
+	done    chan struct{}
+	exitErr error
 }
 
 func (d *driver) startWorkspace(id, volume, clientRoot string) (_ *workspaceProcess, err error) {
@@ -66,7 +67,7 @@ func (d *driver) startWorkspace(id, volume, clientRoot string) (_ *workspaceProc
 		return nil, err
 	}
 	w.cmd, w.done = cmd, make(chan struct{})
-	go func() { _ = cmd.Wait(); close(w.done) }()
+	go func() { w.exitErr = cmd.Wait(); close(w.done) }()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		if info, err := os.Stat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
 			if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid == 2000 {
@@ -93,6 +94,9 @@ func (w *workspaceProcess) stop() error {
 		case <-time.After(10 * time.Second):
 			return errors.New("worktree daemon is still stopping")
 		}
+	}
+	if w.exitErr != nil {
+		return fmt.Errorf("worktree daemon did not shut down cleanly: %w", w.exitErr)
 	}
 	if err := syscall.Unmount(w.view, 0); err != nil && !errors.Is(err, syscall.EINVAL) {
 		return fmt.Errorf("unmount worktree view: %w", err)

@@ -309,7 +309,7 @@ func schema(keys ...string) map[string]any {
 }
 
 // Run starts the daemon from a JSON config. Its caller owns the socket directory.
-func Run(ctx context.Context, path string) error {
+func Run(ctx context.Context, path string) (err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -334,7 +334,7 @@ func Run(ctx context.Context, path string) error {
 			return errors.New("invalid overlay config")
 		}
 		o := &Overlay{Git: Git{CAFile: cfg.CAFile}, SeedRoot: cfg.SeedRoot, UpperRoot: cfg.UpperRoot, Binary: cfg.OverlayBin, UID: cfg.SocketUID}
-		defer o.Close()
+		defer func() { err = errors.Join(err, o.Close()) }()
 		backend = o
 	}
 	return Serve(ctx, l, cfg, backend)
