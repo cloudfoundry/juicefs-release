@@ -146,6 +146,40 @@ var _ = Describe("the worktree MCP daemon", func() {
 		Expect(out.Path).To(Equal(filepath.Join(root, "public")))
 		Expect(out.Socket).To(BeEmpty())
 		Expect(backend.CheckoutCallCount()).To(Equal(1))
+		again, err := client.Checkout("fixture", "another", commit)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.State).To(Equal("ready"))
+		Expect(backend.CheckoutCallCount()).To(Equal(2))
+	}, SpecTimeout(10*time.Second))
+	It("serves other clients while a checkout is running without starting a second checkout", func(ctx SpecContext) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		backend.CheckoutCalls(func(ctx context.Context, _, _, path string, _ worktreed.CredentialRecord) error {
+			if filepath.Base(path) == "first" {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		})
+		first, err := worktreed.Dial(ctx, socket)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(first.Close)
+		firstDone := make(chan error, 1)
+		go func() { _, err := first.Checkout("fixture", "first", commit); firstDone <- err }()
+		Eventually(entered).Should(BeClosed())
+		second, err := worktreed.Dial(ctx, socket)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(second.Close)
+		secondDone := make(chan error, 1)
+		go func() { _, err := second.Checkout("fixture", "second", commit); secondDone <- err }()
+		Consistently(backend.CheckoutCallCount).Should(Equal(1))
+		close(release)
+		Eventually(firstDone).Should(Receive(Succeed()))
+		Eventually(secondDone).Should(Receive(Succeed()))
+		Expect(backend.CheckoutCallCount()).To(Equal(2))
 	}, SpecTimeout(10*time.Second))
 
 	It("consumes the inbox but never forwards credentials for a different path", func(ctx SpecContext) {

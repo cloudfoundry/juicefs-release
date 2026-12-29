@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -108,6 +109,10 @@ func Listen(socket string) (*net.UnixListener, error) {
 
 // Serve serializes checkouts for a singleton workspace binding.
 func Serve(ctx context.Context, l *net.UnixListener, cfg Config, backend Checkout) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var sessions sync.WaitGroup
+	defer func() { cancel(); sessions.Wait() }()
+	serialized := serialCheckout{backend: backend, gate: make(chan struct{}, 1)}
 	defer l.Close()
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
@@ -119,8 +124,26 @@ func Serve(ctx context.Context, l *net.UnixListener, cfg Config, backend Checkou
 			}
 			return err
 		}
-		_ = session(ctx, c, cfg, backend)
+		sessions.Go(func() { _ = session(ctx, c, cfg, serialized) })
 	}
+}
+
+type serialCheckout struct {
+	backend Checkout
+	gate    chan struct{}
+}
+
+func (s serialCheckout) Checkout(ctx context.Context, repo, sha, path string, credential CredentialRecord) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.gate <- struct{}{}:
+	}
+	defer func() { <-s.gate }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.backend.Checkout(ctx, repo, sha, path, credential)
 }
 
 func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout) error {
@@ -129,7 +152,6 @@ func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout)
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
-	_ = c.SetDeadline(time.Now().Add(7 * time.Minute))
 	enc, dec := json.NewEncoder(c), newMessageReader(c, 64<<10)
 	state, commit := "idle", ""
 	var inbox *net.UnixListener
@@ -203,17 +225,18 @@ func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout)
 			case "list_repositories":
 				out.Result = raw(map[string]any{"content": []content{{"text", string(raw(cfg.Repositories))}}})
 			case "checkout":
-				if state != "idle" {
+				if state == "auth_required" {
 					out.Error = &rpcError{-32602, "checkout already started"}
 					break
 				}
 				repo = cfg.Repositories[p.Arguments.Repository]
 				sha = p.Arguments.Revision
 				u, err := url.Parse(repo)
-				if state != "idle" || err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || !workspaceName.MatchString(p.Arguments.Name) || !revision.MatchString(sha) {
+				if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || !workspaceName.MatchString(p.Arguments.Name) || !revision.MatchString(sha) {
 					out.Error = &rpcError{-32602, "invalid checkout"}
 					break
 				}
+				attempt, commit, inbox, inboxDir = "", "", nil, ""
 				path := filepath.Join(cfg.Root, p.Arguments.Name)
 				worktree = path
 				err = backend.Checkout(ctx, repo, sha, path, CredentialRecord{})
@@ -290,7 +313,7 @@ func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout)
 		default:
 			out.Error = &rpcError{-32601, "unknown method"}
 		}
-		if err := enc.Encode(out); err != nil || state == "ready" || state == "failed" || state == "expired" {
+		if err := enc.Encode(out); err != nil {
 			return err
 		}
 	}
