@@ -8,8 +8,11 @@ templates:
   tls.crt.erb: ssl/tls.crt
   tls.key.erb: ssl/tls.key
   users.erb: config/users
+  git-users.erb: config/git-users
+  git-fixture.erb: bin/git-fixture
 packages:
 - nginx_webdav
+- git-fixture
 provides:
 - name: blobstore
   type: webdav
@@ -19,6 +22,7 @@ provides:
   - blobstore.tls.ca
   - blobstore.hostname
   - blobstore.admin_users
+  - blobstore.git_fixture_password
 properties:
   blobstore.hostname:
     description: Stable DNS alias for the WebDAV endpoint, matching its certificate SAN.
@@ -34,3 +38,6 @@ properties:
     description: PEM-encoded private key for the WebDAV endpoint.
   blobstore.admin_users:
     description: List of WebDAV basic-auth users (username and password).
+  blobstore.git_fixture_password:
+    description: Optional password for the read-only Git acceptance fixture. Empty disables the fixture.
+    default: ""

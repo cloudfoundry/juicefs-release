@@ -236,7 +236,7 @@ func TestMockCFLifecycle(t *testing.T) {
 				if scenario.stagingFails {
 					wantBuild = "Build error: fixture staging failure"
 				}
-				if !reflect.DeepEqual(diagnostics, []string{"stats", "logs"}) || !strings.Contains(string(output), wantLog) || !strings.Contains(string(output), wantBuild) {
+				if !reflect.DeepEqual(diagnostics, []string{"logs", "stats"}) || !strings.Contains(string(output), wantLog) || !strings.Contains(string(output), wantBuild) {
 					t.Fatalf("missing failure diagnostics: %v\n%s", diagnostics, output)
 				}
 			} else if len(diagnostics) != 0 {

@@ -19,12 +19,18 @@ tools but is optional. Run `bosh create-release --force` when they are already o
 `PATH`, or `devbox run -- bosh create-release --force` to use the declared versions.
 Release creation needs module network access or a populated module cache;
 compilation VMs receive the generated vendor trees and build offline.
+At release creation, the amd64 `worktreed` and `git-fixture` packages use curl
+to fetch checksum-pinned fuse-overlayfs and Git distributions, respectively,
+then build offline. The cell daemon uses vendored go-git; native Git serves
+the optional smart HTTP fixture on the blobstore VM.
+See the [worktree runtime settings](deployment/runtime-configs/README.md#singleton-worktrees).
 Release-owned Go modules check in their vendor directories, go.mod/go.sum,
 and Counterfeiter-generated fakes. Use Ginkgo v2/Gomega for behavioral suites.
 Run `scripts/test-go` for randomized race tests and coverage excluding fakes;
 run `scripts/generate-fakes` to regenerate fakes using the pinned vendored tool.
-`juicefs-acceptance-tests` packages a static test app and a compiled Ginkgo BOSH
-errand. Local checks include a TLS CF API fixture; the live suite requires
+`juicefs-acceptance-tests` packages a static test app, the `worktreed` MCP
+ daemon, and a compiled Ginkgo BOSH errand. Local checks include TLS CF API and
+Git credential fixtures; the live suite requires
 `JUICEFS_ACCEPTANCE_CONFIG`. CI orchestration lives in `scripts/acceptance/run`;
 failure diagnostics are captured through `GinkgoWriter` before app cleanup;
 see `docs/acceptance-testing.md`. The workflow currently uses the standard
@@ -88,6 +94,10 @@ mount and broker to be healthy before running that hook.
 Each mount has its own ephemeral local cache. Configure the per-volume cache on
 Diego cells with `juicefs.driver.cache_size_mib`; see the
 [runtime-config guide](deployment/runtime-configs/README.md#local-read-cache).
+Diego mounts also expose [metadata cache TTLs, including negative lookups](deployment/runtime-configs/README.md#metadata-cache).
+Diego mounts can opt into `juicefs.driver.writeback`; final app unmounts and
+BOSH drain wait for staged uploads. See the
+[writeback guide](deployment/runtime-configs/README.md#writeback-for-small-file-workloads).
 All mounts of this volume
 must use those same backends. Clients connect directly to
 `https://blobstore.service.juicefs.internal:4443/admin/`, resolved using BOSH DNS

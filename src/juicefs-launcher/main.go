@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/cloudfoundry/juicefs-release/src/juicefs-launcher/internal/command"
 )
@@ -38,7 +39,9 @@ type config struct {
 	} `json:"blobstore"`
 	Volume struct {
 		Name, MountPoint, CacheDir, Subdir string
-		CacheSizeMiB                       uint64 `json:"cacheSizeMiB"`
+		CacheSizeMiB                       uint64            `json:"cacheSizeMiB"`
+		Writeback                          bool              `json:"writeback"`
+		MetadataCache                      map[string]string `json:"metadataCache"`
 	} `json:"volume"`
 }
 
@@ -171,7 +174,22 @@ func runWith(mode, configPath string, runner command.Runner, signals <-chan os.S
 	case "format":
 		args = []string{"format", "--no-update", "--storage", cfg.Storage.Type, "--bucket", cfg.Storage.Bucket, metaURL, cfg.Volume.Name}
 	case "mount":
-		args = []string{"mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", "0", "--no-usage-report", metaURL, cfg.Volume.MountPoint}
+		args = []string{"mount", "--foreground", "--subdir", cfg.Volume.Subdir, "--cache-dir", cfg.Volume.CacheDir, "--cache-size", fmt.Sprint(cfg.Volume.CacheSizeMiB), "--backup-meta", "0", "--no-usage-report"}
+		if cfg.Volume.Writeback {
+			if cfg.Volume.CacheDir == "" || cfg.Volume.CacheDir == "memory" || cfg.Volume.CacheSizeMiB == 0 {
+				return fmt.Errorf("writeback requires a local disk cache")
+			}
+			args = append(args, "--writeback")
+		}
+		for _, name := range []string{"attr_cache", "entry_cache", "dir_entry_cache", "negative_entry_cache", "open_cache"} {
+			if value := cfg.Volume.MetadataCache[name]; value != "" {
+				if ttl, err := time.ParseDuration(value); err != nil || ttl < 0 {
+					return fmt.Errorf("juicefs.driver.%s must be a non-negative duration, e.g. 5s or 500ms", name)
+				}
+				args = append(args, "--"+strings.ReplaceAll(name, "_", "-"), value)
+			}
+		}
+		args = append(args, metaURL, cfg.Volume.MountPoint)
 	case "quota":
 		if len(extra) != 3 || !strings.HasPrefix(extra[0], "/cf-volumes/") || strings.Contains(extra[0], "..") {
 			return fmt.Errorf("quota requires instance path, capacity and inodes")

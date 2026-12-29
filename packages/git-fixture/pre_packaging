@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$BUILD_DIR"
+curl -fsSL --retry 3 https://snapshot.ubuntu.com/ubuntu/20260901T162110Z/pool/main/g/git/git_2.43.0-1ubuntu7.3_amd64.deb -o git.deb
+printf '%s\n' '099bb129f543adc4c14203334b0fa0a909f8bf038c4d56bc9cc7c774ebf78f87  git.deb' | sha256sum -c

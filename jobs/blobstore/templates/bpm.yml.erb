@@ -16,3 +16,12 @@ processes:
   additional_volumes:
   - path: /var/vcap/store/juicefs-blobstore
     writable: true
+<% unless p('blobstore.git_fixture_password').empty? -%>
+- name: git-fixture
+  executable: /var/vcap/packages/git-fixture/bin/git-fixture
+  args:
+  - /var/vcap/data/blobstore/git-fixture.sock
+  - /var/vcap/packages/git-fixture/git/usr/lib/git-core/git-http-backend
+  - /var/vcap/data/blobstore/git-fixture
+  ephemeral_disk: true
+<% end -%>

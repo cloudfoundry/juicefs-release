@@ -7,3 +7,15 @@ for module in juicefs-launcher cf-volume-broker cf-volume-driver broker-registra
     GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOFLAGS=-mod=vendor go generate ./internal/...
   )
 done
+# Reuse the pinned driver tool rather than upgrading the acceptance module's
+# dependency tree to vendor a second copy of the generator.
+tool=$(mktemp)
+trap 'rm -f "$tool"' EXIT
+(
+  cd "$root/src/cf-volume-driver"
+  GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -mod=vendor -o "$tool" github.com/maxbrunsfeld/counterfeiter/v6
+)
+(
+  cd "$root/src/juicefs-acceptance-tests/internal/worktreed"
+  GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOFLAGS=-mod=vendor "$tool" -generate
+)

@@ -66,19 +66,26 @@ case "${1:-}" in
       -o deployment/operations/misc/ibosh-bosh-dns-fix.yml \
       -o deployment/operations/misc/ibosh-cf-credentials.yml \
       -o deployment/operations/misc/ibosh-acceptance.yml \
+      -o deployment/operations/misc/enable-git-credential-fixture.yml \
       -o deployment/operations/misc/skip-cf-api-tls-validation.yml \
       -v juicefs_cf_system_domain="$domain" \
       -v juicefs_release_version="$version" \
       -v acceptance_stemcell_version="$stemcell" \
       -v acceptance_dns_aliases_version="$aliases"
     bosh update-config --type=runtime --name=juicefs deployment/runtime-configs/instant-bosh/juicefs-volume-driver.yml \
+      -o deployment/runtime-configs/operations/enable-worktree-fixture.yml \
       -v juicefs_release_version="$version"
+    credential_ops=()
+    if [[ ${ACCEPTANCE_USE_PERL_NETCAT:-false} == true ]]; then
+      credential_ops=(-o deployment/operations/cf/instant-bosh/acceptance-perl-netcat.yml)
+    fi
     bosh -d cf deploy "$work/cf.yml" \
       -o deployment/operations/cf/non-ha-validation.yml \
       -o deployment/operations/cf/instant-bosh/enable-volume-services.yml \
       -o deployment/operations/cf/enable-juicefs-acceptance-tests.yml \
       -o deployment/operations/cf/instant-bosh/acceptance-errand-vm.yml \
       -v juicefs_release_version="$version" \
+      "${credential_ops[@]}" \
       -v juicefs_acceptance_apps_domain="$domain"
     bosh -d juicefs run-errand register-broker --instance=juicefs-broker/0 --download-logs --logs-dir="$artifacts"
     ;;

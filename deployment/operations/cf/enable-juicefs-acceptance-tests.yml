@@ -12,6 +12,8 @@
     jobs:
     - name: juicefs-acceptance-tests
       release: juicefs
+      consumes:
+        git_fixture: {from: blobstore, deployment: juicefs, ip_addresses: true}
       properties:
         juicefs:
           acceptance:

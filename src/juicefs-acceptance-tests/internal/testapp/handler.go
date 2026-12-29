@@ -25,6 +25,22 @@ func New(directory, token string) (http.Handler, error) {
 	mux.HandleFunc("GET /identity", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, identity)
 	})
+	mux.HandleFunc("POST /git-auth", func(w http.ResponseWriter, r *http.Request) {
+		commit, err := GitAuth(r.Context(), directory)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, commit)
+	})
+	mux.HandleFunc("POST /git-resume", func(w http.ResponseWriter, r *http.Request) {
+		proof, err := resumeGitWorktree(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, proof)
+	})
 	mux.HandleFunc("POST /file", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128))
 		if err != nil || len(body) == 0 {

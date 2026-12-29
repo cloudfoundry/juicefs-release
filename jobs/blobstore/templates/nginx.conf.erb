@@ -26,5 +26,14 @@ http {
       dav_access user:rw group:rw all:r;
       create_full_put_path on;
     }
+<% unless p('blobstore.git_fixture_password').empty? -%>
+    location /git-fixture/ {
+      auth_basic "Git acceptance fixture";
+      auth_basic_user_file /var/vcap/jobs/blobstore/config/git-users;
+      proxy_pass http://unix:/var/vcap/data/blobstore/git-fixture.sock;
+      proxy_set_header Authorization "";
+      proxy_set_header Git-Protocol $http_git_protocol;
+    }
+<% end -%>
   }
 }

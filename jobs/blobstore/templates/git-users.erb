@@ -1,0 +1,5 @@
+<% password = p('blobstore.git_fixture_password') -%>
+<% unless password.empty? -%>
+<% raise 'invalid Git fixture password' if password.match?(/[\r\n\x00]/) -%>
+git-fixture:{PLAIN}<%= password %>
+<% end -%>

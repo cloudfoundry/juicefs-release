@@ -65,6 +65,32 @@ var _ = Describe("Launching JuiceFS", func() {
 		Expect(launch("mount")).To(Succeed())
 		_, args, _, _ := runner.RunArgsForCall(0)
 		Expect(args).To(ContainElements("--foreground", "--subdir", "/cf-volumes/instance", "--no-usage-report", "/mount"))
+		Expect(args).NotTo(ContainElement("--writeback"))
+		for _, flag := range []string{"--attr-cache", "--entry-cache", "--dir-entry-cache", "--negative-entry-cache", "--open-cache"} {
+			Expect(args).NotTo(ContainElement(flag))
+		}
+	})
+	It("passes metadata cache durations, including an explicit zero, to the mount", func() {
+		cfg.Volume.MetadataCache = map[string]string{"attr_cache": "500ms", "entry_cache": "5s", "dir_entry_cache": "2s", "negative_entry_cache": "120s", "open_cache": "0s"}
+		Expect(launch("mount")).To(Succeed())
+		_, args, _, _ := runner.RunArgsForCall(0)
+		Expect(args[len(args)-12 : len(args)-2]).To(Equal([]string{"--attr-cache", "500ms", "--entry-cache", "5s", "--dir-entry-cache", "2s", "--negative-entry-cache", "120s", "--open-cache", "0s"}))
+	})
+	It("rejects malformed or negative cache durations before starting a mount", func() {
+		for _, value := range []string{"5seconds", "-1s"} {
+			cfg.Volume.MetadataCache = map[string]string{"entry_cache": value}
+			Expect(launch("mount")).To(MatchError(ContainSubstring("juicefs.driver.entry_cache must be a non-negative duration")))
+		}
+		Expect(runner.RunCallCount()).To(BeZero())
+	})
+	It("opts into writeback only with an enabled disk cache", func() {
+		cfg.Volume.Writeback = true
+		Expect(launch("mount")).To(MatchError("writeback requires a local disk cache"))
+		Expect(runner.RunCallCount()).To(BeZero())
+		cfg.Volume.CacheSizeMiB = 1024
+		Expect(launch("mount")).To(Succeed())
+		_, args, _, _ := runner.RunArgsForCall(0)
+		Expect(args).To(ContainElement("--writeback"))
 	})
 	DescribeTable("passes the configured disk cache size to mount", func(volume, expected string) {
 		data := `{"metadata":{"type":"postgres","host":"db","user":"user","database":"jfs"},"storage":{"type":"s3","bucket":"https://bucket.example"},"volume":` + volume + `}`

@@ -3,3 +3,11 @@ check process blobstore_nginx
   start program "/var/vcap/jobs/bpm/bin/bpm start blobstore -p nginx"
   stop program "/var/vcap/jobs/bpm/bin/bpm stop blobstore -p nginx"
   group vcap
+<% unless p('blobstore.git_fixture_password').empty? -%>
+
+check process blobstore_git_fixture
+  with pidfile /var/vcap/sys/run/bpm/blobstore/git-fixture.pid
+  start program "/var/vcap/jobs/bpm/bin/bpm start blobstore -p git-fixture"
+  stop program "/var/vcap/jobs/bpm/bin/bpm stop blobstore -p git-fixture"
+  group vcap
+<% end -%>

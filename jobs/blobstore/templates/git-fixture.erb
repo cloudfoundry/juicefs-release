@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+<% unless p('blobstore.git_fixture_password').empty? -%>
+# Tiny deterministic bare Git repository. The loose objects are zlib-compressed
+# Git blob, tree and commit records, served by the packaged git-http-backend.
+umask 022
+repo=/var/vcap/data/blobstore/git-fixture/repo.git
+install -d "$repo"/{refs/heads,info,objects/{info,c8,9d,70}}
+printf 'ref: refs/heads/main\n' > "$repo/HEAD"
+printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n' > "$repo/config"
+commit=7022ec1fcec6218a14bd33423286b4a937aac141
+printf '%s\n' "$commit" > "$repo/refs/heads/main"
+printf '%s' 'eJxLyslPUjA2YfAqzUxOdQtWCE9NcnEMU0guSk1JzSvJTMxRSMusKCktSuUCACRkDjU=' | base64 -d > "$repo/objects/c8/a783d198adf494eeee2425d2dfc4599a546364"
+printf '%s' 'eJwrKUpNVTA2ZzA0MDAzMVEoKMrPT9MrqShhOLG8+eKMtV+mvHunonrp/pHIWSHJKQB3ehN2' | base64 -d > "$repo/objects/9d/c180e4f23a7543965d188bed9812280dc31928"
+printf '%s' 'eJydjUsKwkAQRF3PKXovyHwS0wNBFMQj6Hoy3cGBSSJDR3J8fzmBtShq8R4Vp2FIAsbbjRRm8BQNaq5660JTV87vazKIHZNHYy1qiu4Nowqz3KcCl7TIXBja/jeOvIThkXmXxmfIiQ5gGr0Gtp9W8Xsp/JesbtydT1eIhYlHSSHDKqsX1as/Qw==' | base64 -d > "$repo/objects/70/22ec1fcec6218a14bd33423286b4a937aac141"
+chown -R vcap:vcap "$repo"
+<% end -%>

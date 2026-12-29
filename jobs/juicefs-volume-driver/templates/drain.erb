@@ -1,3 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+LOG_DIR=/var/vcap/sys/log/juicefs-volume-driver
+install -d -m 0750 "$LOG_DIR"
+if ! /var/vcap/packages/cf-volume-driver/bin/cf-volume-driver --drain >> "$LOG_DIR/drain.log" 2>&1; then
+  echo "JuiceFS drain failed; see $LOG_DIR/drain.log" >&2
+  exit 1
+fi
 echo 0

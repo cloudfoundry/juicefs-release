@@ -72,6 +72,7 @@ var _ = Describe("Volume lifecycle", func() {
 	It("mounts once, shares references, and terminates only the final reference", func() {
 		create()
 		mounts.MountedReturns(true, nil)
+		d.baseConfig["volume"].(map[string]any)["metadataCache"] = map[string]string{"entry_cache": "5s"}
 		response := call(d.handleMount, nameRequest{Name: testVolumeID})
 		Expect(response["Err"]).To(BeEmpty())
 		Expect(response["Mountpoint"]).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
@@ -81,6 +82,7 @@ var _ = Describe("Volume lifecycle", func() {
 		contents, err := os.ReadFile(args[1])
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(contents)).To(ContainSubstring(testSubdir))
+		Expect(string(contents)).To(ContainSubstring(`"metadataCache":{"entry_cache":"5s"}`))
 		Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
 		Expect(factory.NewCallCount()).To(Equal(1))
 		Expect(call(d.handleRemove, nameRequest{Name: testVolumeID})["Err"]).NotTo(BeEmpty())
@@ -144,8 +146,117 @@ var _ = Describe("Volume lifecycle", func() {
 		create()
 		mounts.MountedReturns(true, nil)
 		call(d.handleMount, nameRequest{Name: testVolumeID})
-		d.unmountAll()
+		Expect(d.unmountAll()).To(Succeed())
 		Expect(child.SignalCallCount()).To(Equal(1))
+	})
+	It("reuses an unpublished writeback mount without adding a phantom reference", func() {
+		d.writeback = true
+		d.writebackTimeout = time.Second
+		create()
+		mounts.MountedReturns(true, nil)
+		mounts.UnmountStub = func(string) error {
+			mounts.MountedReturns(false, nil)
+			exited <- nil
+			return nil
+		}
+		DeferCleanup(func() {
+			select {
+			case exited <- nil:
+			default:
+			}
+		})
+		statePath := d.statePath
+		d.statePath = filepath.Join(statePath, "cannot-save")
+		request := nameRequest{Name: testVolumeID}
+		Expect(call(d.handleMount, request)["Err"]).NotTo(BeEmpty())
+		Expect(d.volumes[testVolumeID].MountCount).To(BeZero())
+		Expect(call(d.handlePath, request)["Err"]).To(Equal("volume is not mounted"))
+		Expect(child.SignalCallCount()).To(BeZero())
+
+		d.statePath = statePath
+		response := call(d.handleMount, request)
+		Expect(response["Err"]).To(BeEmpty())
+		Expect(response["Mountpoint"]).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
+		Expect(factory.NewCallCount()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].MountCount).To(Equal(1))
+		Expect(call(d.handleUnmount, request)["Err"]).To(BeEmpty())
+		Expect(mounts.UnmountCallCount()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].MountCount).To(BeZero())
+	})
+	Context("with writeback", func() {
+		var stage string
+		BeforeEach(func() {
+			d.writeback = true
+			d.writebackTimeout = 5 * time.Second
+			create()
+			mounts.MountedReturns(true, nil)
+			Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+			stage = filepath.Join(d.cacheRoot, testVolumeID, "filesystem-uuid", "rawstaging", "chunks", "block")
+			Expect(os.MkdirAll(filepath.Dir(stage), 0700)).To(Succeed())
+			Expect(os.WriteFile(stage, []byte("not uploaded"), 0600)).To(Succeed())
+			mounts.UnmountStub = func(string) error {
+				mounts.MountedReturns(false, nil)
+				exited <- nil
+				return nil
+			}
+			DeferCleanup(func() {
+				select {
+				case exited <- nil:
+				default:
+				}
+			})
+		})
+		It("keeps shared references and waits for staged blocks before the final unmount", func() {
+			Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+			Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(BeEmpty())
+			Expect(mounts.UnmountCallCount()).To(BeZero())
+			result := make(chan any, 1)
+			go func() {
+				defer GinkgoRecover()
+				result <- call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]
+			}()
+			Eventually(func() bool {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				return d.volumes[testVolumeID].unmounting
+			}).Should(BeTrue())
+			Expect(call(d.handleMount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("being unmounted"))
+			Expect(mounts.UnmountCallCount()).To(BeZero())
+			Expect(os.Remove(stage)).To(Succeed())
+			Eventually(result, 3*time.Second).Should(Receive(BeEmpty()))
+			Expect(child.SignalCallCount()).To(BeZero())
+			Expect(child.KillCallCount()).To(BeZero())
+			Expect(mounts.UnmountArgsForCall(0)).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
+		})
+		It("leaves the client and reference intact on timeout or a busy unmount", func() {
+			d.writebackTimeout = 50 * time.Millisecond
+			Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("deadline exceeded"))
+			Expect(mounts.UnmountCallCount()).To(BeZero())
+			Expect(os.Remove(stage)).To(Succeed())
+			mounts.UnmountStub = nil
+			mounts.UnmountReturns(syscall.EBUSY)
+			Expect(call(d.handleUnmount, nameRequest{Name: testVolumeID})["Err"]).To(ContainSubstring("busy"))
+			Expect(d.volumes[testVolumeID].MountCount).To(Equal(1))
+			Expect(child.SignalCallCount()).To(BeZero())
+			Expect(child.KillCallCount()).To(BeZero())
+		})
+		It("refuses to complete the BOSH drain while mounted or while staged blocks remain", func() {
+			d.writebackTimeout = 50 * time.Millisecond
+			Expect(d.drain()).To(MatchError(ContainSubstring(testVolumeID)))
+			mounts.MountedReturns(false, nil)
+			Expect(d.drain()).To(MatchError(ContainSubstring(testVolumeID)))
+			Expect(os.Remove(stage)).To(Succeed())
+			Expect(d.drain()).To(Succeed())
+			Expect(mounts.UnmountCallCount()).To(BeZero())
+		})
+		It("does not detach a previous writeback mount when writeback is disabled", func() {
+			d.baseConfig["volume"].(map[string]any)["writeback"] = true
+			Expect(d.writeMountConfig(testVolumeID, testSubdir, filepath.Join(d.mountRoot, testVolumeID), filepath.Join(d.cacheRoot, testVolumeID))).To(Succeed())
+			Expect(os.Remove(stage)).To(Succeed())
+			d.writeback = false
+			Expect(d.recoverMounts()).To(MatchError(ContainSubstring("previous client may still have writers")))
+			Expect(mounts.UnmountCallCount()).To(BeZero())
+		})
 	})
 	It("kills and reaps a child that ignores graceful shutdown", func() {
 		create()
