@@ -26,7 +26,7 @@ func (d *driver) startWorkspace(id, volume, clientRoot string) (_ *workspaceProc
 	// Limit the Unix socket path length, independent of configured mount roots.
 	base := workspaceRoot(id)
 	view := filepath.Join(base, "view")
-	for _, dir := range []string{view, filepath.Join(view, "trees"), filepath.Join(volume, ".worktrees")} {
+	for _, dir := range []string{view, filepath.Join(view, "trees")} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return nil, err
 		}
