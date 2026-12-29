@@ -80,6 +80,8 @@ jobs:
       run: bash scripts/acceptance/run build-release
     - name: Deploy JuiceFS, update CF cells, and register broker
       timeout-minutes: 45
+      env:
+        ACCEPTANCE_USE_PERL_NETCAT: "true"
       run: bash scripts/acceptance/run deploy-service
     - name: Run persistence acceptance errand
       timeout-minutes: 60

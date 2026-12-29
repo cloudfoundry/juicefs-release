@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,17 +24,19 @@ var _ = Describe("the Git credential flow", func() {
 		}
 		command := `printf '%s\n' fake-secret | (cat; printf 'fake-secret\n' >&2; exit 23) | (cat; printf 'Connection refused: fake-secret\n' >&2; exit 42)`
 		err := runCredentialSkill(ctx, command, os.Environ())
-		Expect(err).To(MatchError("MCP credential command failed (input=0, git credential fill=23, nc=42; diagnostic=connection refused)"))
+		Expect(err).To(MatchError("MCP credential command failed (input=0, git credential fill=23, socket client=42; diagnostic=connection refused)"))
 	}, SpecTimeout(10*time.Second))
 
-	It("runs the actual MCP skill, helper and go-git checkout against a TLS-protected smart HTTP repository", func(ctx SpecContext) {
-		for _, bin := range []string{"git", "nc", "bash"} {
+	DescribeTable("runs the MCP skill, Git helper and authenticated smart HTTP checkout", func(ctx SpecContext, socketClient string) {
+		for _, bin := range []string{"git", socketClient, "bash"} {
 			if _, err := exec.LookPath(bin); err != nil {
 				Skip(bin + " is required for the local Git auth integration test")
 			}
 		}
-		if help, _ := exec.Command("nc", "-h").CombinedOutput(); !strings.Contains(string(help), "-N") || !strings.Contains(string(help), "-U") {
-			Skip("OpenBSD netcat is required")
+		if socketClient == "nc" {
+			if help, _ := exec.Command("nc", "-h").CombinedOutput(); !strings.Contains(string(help), "-N") || !strings.Contains(string(help), "-U") {
+				Skip("OpenBSD netcat is required")
+			}
 		}
 		dir := GinkgoT().TempDir()
 		fixture, err := os.ReadFile("../../../../jobs/blobstore/templates/git-fixture.erb")
@@ -78,11 +81,16 @@ var _ = Describe("the Git credential flow", func() {
 			Expect(err).NotTo(HaveOccurred(), string(output))
 		}
 		app := exec.CommandContext(ctx, filepath.Join(dir, "test-app"), "git-auth-smoke")
-		app.Env = append(os.Environ(), "TEST_GIT_URL="+server.URL+"/git-fixture/repo.git", "TEST_GIT_CA="+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})), "TEST_GIT_PASSWORD="+password, "TEST_VOLUME_PATH="+dir)
+		app.Env = append(os.Environ(), "TEST_GIT_URL="+server.URL+"/git-fixture/repo.git", "TEST_GIT_CA="+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})), "TEST_GIT_PASSWORD="+password, "TEST_VOLUME_PATH="+dir, "TEST_USE_PERL_NETCAT="+strconv.FormatBool(socketClient == "perl"))
 		output, err = app.CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
 		Expect(strings.TrimSpace(string(output))).To(HaveSuffix(worktreed.Commit))
 		Expect(string(output)).NotTo(ContainSubstring(password))
+		if socketClient == "perl" {
+			Expect(string(output)).To(ContainSubstring("using acceptance-only Perl netcat shim"))
+		} else {
+			Expect(string(output)).NotTo(ContainSubstring("Perl netcat shim"))
+		}
 		Expect(unauthorized).To(Receive())
 		Expect(authorized).To(Receive())
 		Expect(uploads).To(Receive())
@@ -95,5 +103,5 @@ var _ = Describe("the Git credential flow", func() {
 			response.Body.Close()
 			Expect(response.StatusCode).To(Equal(http.StatusNotFound))
 		}
-	}, SpecTimeout(90*time.Second))
+	}, Entry("with OpenBSD netcat", "nc", SpecTimeout(90*time.Second)), Entry("with Perl on the hosted runner", "perl", SpecTimeout(90*time.Second)))
 })

@@ -27,6 +27,10 @@ fill` into a one-shot socket using OpenBSD netcat. A tiny Git helper in the
 app supplies the fixture password. The app verifies the pinned commit, file
 contents, and removal of the credential socket. It does not print the helper's
 output. The acceptance stack (`cflinuxfs4`) supplies Git and OpenBSD netcat.
+GitHub-hosted CI opts into a test-app-only Perl shim for `nc -N -U` because
+the runner's `nc.openbsd` AppArmor profile rejects the mounted inbox. The
+test still executes the MCP command unchanged and verifies the same checkout
+and recovery flow. The daemon and ordinary deployments keep using OpenBSD netcat.
 The errand binds a temporary running security group to the test space for the
 fixture's IP and port only.
 

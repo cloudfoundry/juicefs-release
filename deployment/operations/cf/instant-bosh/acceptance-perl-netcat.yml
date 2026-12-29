@@ -1,0 +1,4 @@
+# GitHub-hosted Docker runner: nc.openbsd's AppArmor profile rejects the bind-mounted inbox.
+- type: replace
+  path: /instance_groups/name=juicefs-acceptance-tests/jobs/name=juicefs-acceptance-tests/properties/juicefs/acceptance/use_perl_netcat?
+  value: true

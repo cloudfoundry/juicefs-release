@@ -37,6 +37,7 @@ type settings struct {
 	PlanName          string `json:"planName"`
 	SkipSSLValidation bool   `json:"skipSSLValidation"`
 	AppBinary         string `json:"appBinary"`
+	UsePerlNetcat     bool   `json:"usePerlNetcat"`
 	GitFixture        *struct {
 		URL, CA, Password, Address string
 		Port                       int
@@ -148,6 +149,9 @@ var _ = Describe("a bound JuiceFS volume", func() {
 			appRequest.EnvironmentVariables["TEST_GIT_CA"] = f.CA
 			appRequest.EnvironmentVariables["TEST_GIT_PASSWORD"] = f.Password
 			appRequest.EnvironmentVariables["TEST_WORKTREED_SOCKET"] = "/workspace/mcp.sock"
+			if cfg.UsePerlNetcat {
+				appRequest.EnvironmentVariables["TEST_USE_PERL_NETCAT"] = "true"
+			}
 		}
 		app, err := cf.Applications.Create(ctx, appRequest)
 		Expect(err).NotTo(HaveOccurred())

@@ -14,6 +14,9 @@ consumes:
 properties:
   juicefs.acceptance.apps_domain:
     description: Shared CF application domain used for the test route.
+  juicefs.acceptance.use_perl_netcat:
+    description: Use a Perl-backed netcat shim in the test app on hosted CI runners.
+    default: false
   juicefs.acceptance.broker_name:
     description: Registered JuiceFS broker name.
     default: juicefs

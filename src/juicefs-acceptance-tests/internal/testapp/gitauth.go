@@ -101,7 +101,15 @@ func GitAuth(ctx context.Context, volume string) (_ string, err error) {
 	if err != nil || skill == "" {
 		return "", errors.New("MCP did not provide the Git auth skill")
 	}
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(tmp, "gitconfig")}
+	path := os.Getenv("PATH")
+	if os.Getenv("TEST_USE_PERL_NETCAT") == "true" {
+		if err := os.WriteFile(filepath.Join(tmp, "nc"), []byte(perlNetcat), 0700); err != nil {
+			return "", fmt.Errorf("install acceptance netcat shim: %w", err)
+		}
+		path = tmp + string(os.PathListSeparator) + path
+		log.Print("git-auth: using acceptance-only Perl netcat shim")
+	}
+	env := []string{"PATH=" + path, "HOME=" + tmp, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(tmp, "gitconfig")}
 	// Git passes the requested operation as the last argument to the helper.
 	helper := "!\"$TEST_GIT_HELPER\" credential-helper"
 	command = exec.CommandContext(ctx, "git", "config", "--global", "credential.helper", helper)
@@ -181,6 +189,23 @@ func GitAuth(ctx context.Context, volume string) (_ string, err error) {
 
 var credentialStages = regexp.MustCompile(`^([0-9]{1,3}) ([0-9]{1,3}) ([0-9]{1,3})\n$`)
 
+// perlNetcat implements only the invocation returned by worktreed. It is
+// installed in the test app's private PATH, never on the cell or stack image.
+const perlNetcat = `#!/usr/bin/env perl
+use strict;
+use warnings;
+use IO::Socket::UNIX;
+@ARGV == 3 && $ARGV[0] eq '-N' && $ARGV[1] eq '-U' or die "expected nc -N -U SOCKET\n";
+my $socket = IO::Socket::UNIX->new(Peer => $ARGV[2]) or die "connect to credential socket: $!\n";
+while (1) {
+    my $count = read(STDIN, my $buffer, 4096);
+    defined $count or die "read credential pipe: $!\n";
+    last unless $count;
+    print {$socket} $buffer or die "write credential socket: $!\n";
+}
+close($socket) or die "close credential socket: $!\n";
+`
+
 func runCredentialSkill(ctx context.Context, skill string, env []string) error {
 	// Keep the daemon-supplied pipeline intact. Discard its output; classify
 	// stderr locally, and never forward raw subprocess diagnostics.
@@ -202,7 +227,7 @@ printf '%s %s %s\n' "${stages[@]}"
 		return fmt.Errorf("MCP credential command: %w", ctx.Err())
 	}
 	if match := credentialStages.FindSubmatch(output); match != nil {
-		return fmt.Errorf("MCP credential command failed (input=%s, git credential fill=%s, nc=%s; diagnostic=%s)", match[1], match[2], match[3], stderr.category())
+		return fmt.Errorf("MCP credential command failed (input=%s, git credential fill=%s, socket client=%s; diagnostic=%s)", match[1], match[2], match[3], stderr.category())
 	}
 	return fmt.Errorf("MCP credential command failed without pipeline status (diagnostic=%s)", stderr.category())
 }
