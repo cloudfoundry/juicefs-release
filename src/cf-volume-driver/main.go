@@ -31,6 +31,7 @@ type volume struct {
 	cmd            process.Process
 	done           chan error
 	unmounting     bool
+	unpublished    bool // A ready writeback client whose Mount response has not been published.
 	workspace      *workspaceProcess
 	workspaceMount string
 }
@@ -470,7 +471,7 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		write(w, mountResponse{Err: "volume has positive reference count but no mount process; unmount before retrying"})
 		return
 	}
-	if v.MountCount > 0 && v.cmd != nil {
+	if (v.MountCount > 0 || v.unpublished) && v.cmd != nil {
 		if v.workspace != nil {
 			write(w, mountResponse{Err: "worktree volume already has a writer on this cell"})
 			return
@@ -493,6 +494,10 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 				v.MountCount--
 				write(w, mountResponse{Err: err.Error()})
 				return
+			}
+			if v.unpublished {
+				v.Mountpoint = filepath.Join(d.mountRoot, req.Name)
+				v.unpublished = false
 			}
 			write(w, mountResponse{Mountpoint: v.Mountpoint})
 			return
@@ -547,17 +552,18 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		write(w, mountResponse{Err: err.Error()})
 		return
 	}
-	v.Mountpoint, v.MountCount = mountpoint, 1
 	if err := d.save(); err != nil {
 		// The mount has not been handed out, but it may be uploading blocks
 		// recovered from a previous client. Keep it alive for a retry.
-		if !d.writeback {
+		if d.writeback {
+			v.unpublished = true
+		} else {
 			_ = cmd.Signal(syscall.SIGTERM)
-			v.MountCount = 0
 		}
 		write(w, mountResponse{Err: err.Error()})
 		return
 	}
+	v.Mountpoint, v.MountCount = mountpoint, 1
 	if v.workspaceMount != "" {
 		wproc, err := d.startWorkspace(req.Name, mountpoint, v.workspaceMount)
 		if err != nil {
@@ -586,7 +592,7 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
-	if v.MountCount <= 0 {
+	if v.MountCount <= 0 && !v.unpublished {
 		write(w, errorResponse{})
 		return
 	}
@@ -628,6 +634,7 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.cmd, v.done, v.MountCount, v.Mountpoint = nil, nil, 0, ""
+	v.unpublished = false
 	if err := d.save(); err != nil {
 		write(w, errorResponse{Err: err.Error()})
 		return
@@ -648,7 +655,7 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
-	if v.MountCount > 0 || v.unmounting {
+	if v.MountCount > 0 || v.unmounting || v.unpublished {
 		write(w, errorResponse{Err: "cannot remove a mounted volume"})
 		return
 	}
@@ -711,6 +718,7 @@ func (d *driver) unmountAll() error {
 			}
 		}
 		v.cmd, v.done, v.MountCount, v.Mountpoint = nil, nil, 0, ""
+		v.unpublished = false
 	}
 	return errors.Join(errs, d.save())
 }

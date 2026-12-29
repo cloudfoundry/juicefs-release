@@ -149,6 +149,40 @@ var _ = Describe("Volume lifecycle", func() {
 		Expect(d.unmountAll()).To(Succeed())
 		Expect(child.SignalCallCount()).To(Equal(1))
 	})
+	It("reuses an unpublished writeback mount without adding a phantom reference", func() {
+		d.writeback = true
+		d.writebackTimeout = time.Second
+		create()
+		mounts.MountedReturns(true, nil)
+		mounts.UnmountStub = func(string) error {
+			mounts.MountedReturns(false, nil)
+			exited <- nil
+			return nil
+		}
+		DeferCleanup(func() {
+			select {
+			case exited <- nil:
+			default:
+			}
+		})
+		statePath := d.statePath
+		d.statePath = filepath.Join(statePath, "cannot-save")
+		request := nameRequest{Name: testVolumeID}
+		Expect(call(d.handleMount, request)["Err"]).NotTo(BeEmpty())
+		Expect(d.volumes[testVolumeID].MountCount).To(BeZero())
+		Expect(call(d.handlePath, request)["Err"]).To(Equal("volume is not mounted"))
+		Expect(child.SignalCallCount()).To(BeZero())
+
+		d.statePath = statePath
+		response := call(d.handleMount, request)
+		Expect(response["Err"]).To(BeEmpty())
+		Expect(response["Mountpoint"]).To(Equal(filepath.Join(d.mountRoot, testVolumeID)))
+		Expect(factory.NewCallCount()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].MountCount).To(Equal(1))
+		Expect(call(d.handleUnmount, request)["Err"]).To(BeEmpty())
+		Expect(mounts.UnmountCallCount()).To(Equal(1))
+		Expect(d.volumes[testVolumeID].MountCount).To(BeZero())
+	})
 	Context("with writeback", func() {
 		var stage string
 		BeforeEach(func() {
