@@ -12,7 +12,7 @@ import (
 type Client struct {
 	c   net.Conn
 	enc *json.Encoder
-	dec *json.Decoder
+	dec *messageReader
 	id  int
 }
 
@@ -26,7 +26,7 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 	} else {
 		_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
 	}
-	client := &Client{c: c, enc: json.NewEncoder(c), dec: json.NewDecoder(io.LimitReader(c, 128<<10))}
+	client := &Client{c: c, enc: json.NewEncoder(c), dec: newMessageReader(c, 128<<10)}
 	if err := client.call("initialize", map[string]any{"protocolVersion": "2024-11-05", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "acceptance-app", "version": "1"}}, nil); err != nil {
 		c.Close()
 		return nil, err

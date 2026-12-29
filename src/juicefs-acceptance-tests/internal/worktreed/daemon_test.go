@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,34 @@ var _ = Describe("the worktree MCP daemon", func() {
 			Expect(dec.Decode(&reply)).To(Succeed())
 			Expect(string(reply.ID)).To(Equal(id))
 			Expect(reply.Result).NotTo(BeEmpty())
+		}
+	}, SpecTimeout(10*time.Second))
+
+	It("allows polling past the previous cumulative request and response budgets", func(ctx SpecContext) {
+		client, err := worktreed.Dial(ctx, socket)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(client.Close)
+		pending, err := client.Checkout("fixture", "demo", commit)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending.State).To(Equal("auth_required"))
+		for i := 0; i < 1200; i++ {
+			out, err := client.AuthStatus(pending.Attempt)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out.State).To(Equal("auth_required"))
+		}
+	}, SpecTimeout(10*time.Second))
+
+	It("rejects an oversized individual request", func(ctx SpecContext) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(conn.Close)
+		deadline, _ := ctx.Deadline()
+		Expect(conn.SetDeadline(deadline)).To(Succeed())
+		_, _ = io.WriteString(conn, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"padding":"`+strings.Repeat("x", 64<<10)+`"}}`+"\n")
+		_, err = conn.Read(make([]byte, 1))
+		Expect(err).To(HaveOccurred())
+		if timeout, ok := err.(net.Error); ok {
+			Expect(timeout.Timeout()).To(BeFalse())
 		}
 	}, SpecTimeout(10*time.Second))
 	JustBeforeEach(func() {

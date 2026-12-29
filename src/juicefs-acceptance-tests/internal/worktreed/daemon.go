@@ -130,7 +130,7 @@ func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout)
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	_ = c.SetDeadline(time.Now().Add(7 * time.Minute))
-	enc, dec := json.NewEncoder(c), json.NewDecoder(io.LimitReader(c, 64<<10))
+	enc, dec := json.NewEncoder(c), newMessageReader(c, 64<<10)
 	state, commit := "idle", ""
 	var inbox *net.UnixListener
 	var result <-chan error
