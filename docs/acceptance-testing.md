@@ -50,8 +50,11 @@ throughout the workflow in `resource-timeline.log`. Diagnostics also save kernel
 messages in `host-kernel.log` and container state (including `OOMKilled`) in
 `docker-container-state.log`.
 
-On a spec failure, the errand writes the build state/error, web-process stats,
-and recent application/staging logs from CF Log Cache to `GinkgoWriter` before
+On a spec failure, the errand writes recent application/staging logs from CF
+Log Cache to `GinkgoWriter` first, then collects build state and web-process stats, before
 deleting the application. These diagnostics appear in the failed spec's output;
 collection is best-effort and uses a separate timeout so cleanup still runs if
 the spec context has expired or Log Cache is unavailable.
+Git-auth app logs include progress, timing, socket ownership, and credential
+pipeline exit codes. The app classifies subprocess errors locally without
+printing credentials, the generated command, or raw subprocess output.

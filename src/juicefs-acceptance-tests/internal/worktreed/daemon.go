@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -277,7 +278,11 @@ func session(ctx context.Context, c *net.UnixConn, cfg Config, backend Checkout)
 					cred, err := receive(ctx, inbox, u)
 					_ = os.Remove(inboxDir)
 					if err == nil {
+						log.Print("worktreed: credential inbox accepted a record; retrying checkout")
 						err = backend.Checkout(ctx, repo, sha, path, cred)
+						log.Printf("worktreed: authenticated checkout finished success=%t", err == nil)
+					} else {
+						log.Printf("worktreed: credential inbox closed without a usable record expired=%t canceled=%t", errors.Is(err, os.ErrDeadlineExceeded), ctx.Err() != nil)
 					}
 					done <- err
 				}(inbox, inboxDir, repo, sha)

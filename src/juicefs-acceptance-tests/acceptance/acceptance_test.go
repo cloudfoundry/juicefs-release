@@ -166,7 +166,7 @@ var _ = Describe("a bound JuiceFS volume", func() {
 		DeferCleanup(func() {
 			if CurrentSpecReport().Failed() {
 				// Run before app deletion, even when the spec context has expired.
-				diagnosticCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				diagnosticCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				defer cancel()
 				captureAppDiagnostics(diagnosticCtx, cf, app.GUID, buildGUID)
 			}
@@ -294,6 +294,11 @@ var _ = Describe("a bound JuiceFS volume", func() {
 
 func captureAppDiagnostics(ctx context.Context, cf *client.Client, appGUID, buildGUID string) {
 	fmt.Fprintf(GinkgoWriter, "\nCF failure diagnostics for app %s\n", appGUID)
+	// Prioritize application output: a stalled build or stats request must not
+	// consume the time available to collect the credential-flow diagnostics.
+	logCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	captureRecentAppLogs(logCtx, cf, appGUID)
+	cancel()
 	if buildGUID != "" {
 		build, err := cf.Builds.Get(ctx, buildGUID)
 		if err != nil {
@@ -311,6 +316,9 @@ func captureAppDiagnostics(ctx context.Context, cf *client.Client, appGUID, buil
 	} else if data, err := json.Marshal(stats); err == nil {
 		fmt.Fprintf(GinkgoWriter, "Web process stats: %s\n", data)
 	}
+}
+
+func captureRecentAppLogs(ctx context.Context, cf *client.Client, appGUID string) {
 	root, err := cf.Root.Get(ctx)
 	if err != nil {
 		fmt.Fprintf(GinkgoWriter, "Log Cache discovery failed: %v\n", err)
@@ -321,7 +329,7 @@ func captureAppDiagnostics(ctx context.Context, cf *client.Client, appGUID, buil
 		return
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		strings.TrimRight(root.Links.LogCache.Href, "/")+"/api/v1/read/"+appGUID+"?envelope_types=LOG&descending=true&limit=100", nil)
+		strings.TrimRight(root.Links.LogCache.Href, "/")+"/api/v1/read/"+appGUID+"?envelope_types=LOG&descending=true&limit=1000", nil)
 	if err != nil {
 		fmt.Fprintf(GinkgoWriter, "Log Cache request failed: %v\n", err)
 		return
@@ -352,6 +360,7 @@ func captureAppDiagnostics(ctx context.Context, cf *client.Client, appGUID, buil
 		return
 	}
 	fmt.Fprintln(GinkgoWriter, "Recent app logs (oldest first):")
+	count := 0
 	for i := len(logs.Envelopes.Batch) - 1; i >= 0; i-- {
 		entry := logs.Envelopes.Batch[i]
 		payload, err := base64.StdEncoding.DecodeString(entry.Log.Payload)
@@ -359,8 +368,13 @@ func captureAppDiagnostics(ctx context.Context, cf *client.Client, appGUID, buil
 			fmt.Fprintf(GinkgoWriter, "Decode log payload: %v\n", err)
 			continue
 		}
+		if len(payload) == 0 {
+			continue
+		}
+		count++
 		fmt.Fprintf(GinkgoWriter, "%s [%s/%s] %s\n", entry.Timestamp, entry.Tags["source_type"], entry.Tags["source_instance"], payload)
 	}
+	fmt.Fprintf(GinkgoWriter, "Decoded %d application log lines from Log Cache\n", count)
 }
 
 func appArchive(path string) (*bytes.Reader, error) {

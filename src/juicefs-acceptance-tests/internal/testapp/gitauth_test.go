@@ -17,6 +17,15 @@ import (
 )
 
 var _ = Describe("the Git credential flow", func() {
+	It("reports only pipeline exit codes when credential delivery fails", func(ctx SpecContext) {
+		if _, err := exec.LookPath("bash"); err != nil {
+			Skip("bash is required for the credential skill")
+		}
+		command := `printf '%s\n' fake-secret | (cat; printf 'fake-secret\n' >&2; exit 23) | (cat; printf 'Connection refused: fake-secret\n' >&2; exit 42)`
+		err := runCredentialSkill(ctx, command, os.Environ())
+		Expect(err).To(MatchError("MCP credential command failed (input=0, git credential fill=23, nc=42; diagnostic=connection refused)"))
+	}, SpecTimeout(10*time.Second))
+
 	It("runs the actual MCP skill, helper and go-git checkout against a TLS-protected smart HTTP repository", func(ctx SpecContext) {
 		for _, bin := range []string{"git", "nc", "bash"} {
 			if _, err := exec.LookPath(bin); err != nil {
@@ -72,7 +81,8 @@ var _ = Describe("the Git credential flow", func() {
 		app.Env = append(os.Environ(), "TEST_GIT_URL="+server.URL+"/git-fixture/repo.git", "TEST_GIT_CA="+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})), "TEST_GIT_PASSWORD="+password, "TEST_VOLUME_PATH="+dir)
 		output, err = app.CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
-		Expect(strings.TrimSpace(string(output))).To(Equal(worktreed.Commit))
+		Expect(strings.TrimSpace(string(output))).To(HaveSuffix(worktreed.Commit))
+		Expect(string(output)).NotTo(ContainSubstring(password))
 		Expect(unauthorized).To(Receive())
 		Expect(authorized).To(Receive())
 		Expect(uploads).To(Receive())
