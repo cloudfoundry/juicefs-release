@@ -9,9 +9,27 @@
   end
   cache_size_mib = p('juicefs.driver.cache_size_mib')
   raise 'juicefs.driver.cache_size_mib must be a non-negative integer' unless cache_size_mib.is_a?(Integer) && cache_size_mib >= 0
+  writeback = p('juicefs.driver.writeback')
+  raise 'juicefs.driver.writeback must be a boolean' unless [true, false].include?(writeback)
+  raise 'juicefs.driver.writeback requires a positive cache_size_mib' if writeback && cache_size_mib.zero?
+  writeback_timeout = p('juicefs.driver.writeback_timeout_seconds')
+  raise 'juicefs.driver.writeback_timeout_seconds must be an integer between 1 and 86400' unless writeback_timeout.is_a?(Integer) && (1..86400).cover?(writeback_timeout)
+  metadata_cache = %w[attr_cache entry_cache dir_entry_cache negative_entry_cache open_cache].each_with_object({}) do |name, cache|
+    property = "juicefs.driver.#{name}"
+    value = p(property)
+    raise "#{property} must be a duration string" unless value.is_a?(String)
+    cache[name] = value unless value.empty?
+  end
   config = {
     metadata: metadata,
     storage: volume.p('juicefs.storage').merge('caFile' => '/var/vcap/jobs/juicefs-volume-driver/config/webdav-ca.crt'),
-    volume: {name: volume.p('juicefs.volume.name'), mountPoint: p('juicefs.driver.mount_root'), cacheDir: p('juicefs.driver.cache_root'), cacheSizeMiB: cache_size_mib, subdir: ''}
+    writebackTimeoutSeconds: writeback_timeout,
+    volume: {name: volume.p('juicefs.volume.name'), mountPoint: p('juicefs.driver.mount_root'), cacheDir: p('juicefs.driver.cache_root'), cacheSizeMiB: cache_size_mib, writeback: writeback, metadataCache: metadata_cache, subdir: ''}
   }
+  repositories = p('juicefs.driver.worktree_repositories').dup
+  if p('juicefs.driver.worktree_fixture')
+    fixture = link('git_fixture')
+    repositories['fixture'] = "https://#{fixture.p('blobstore.hostname')}:#{fixture.p('blobstore.port')}/git-fixture/repo.git"
+  end
+  config[:worktreeRepositories] = repositories
 %><%= JSON.generate(config) %>

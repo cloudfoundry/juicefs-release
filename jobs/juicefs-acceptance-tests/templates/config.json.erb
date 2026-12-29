@@ -11,4 +11,16 @@
     skipSSLValidation: p('juicefs.cf.skip_ssl_validation'),
     appBinary: '/var/vcap/packages/juicefs-acceptance-tests/bin/test-app'
   }
+  if_link('git_fixture') do |fixture|
+    password = fixture.p('blobstore.git_fixture_password')
+    unless password.empty?
+      config[:gitFixture] = {
+        url: "https://#{fixture.p('blobstore.hostname')}:#{fixture.p('blobstore.port')}/git-fixture/repo.git",
+        ca: fixture.p('blobstore.tls.ca'),
+        address: fixture.instances.first.address,
+        port: fixture.p('blobstore.port'),
+        password: password
+      }
+    end
+  end
 %><%= JSON.generate(config) %>

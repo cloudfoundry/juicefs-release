@@ -533,11 +533,22 @@ func (b *broker) bind(w http.ResponseWriter, r *http.Request) {
 		}
 		containerDir = *path
 	}
+	mountConfig := map[string]string{"subdir": "/cf-volumes/" + id}
+	if raw, ok := req.Parameters["worktree"]; ok {
+		var enabled bool
+		if json.Unmarshal(raw, &enabled) != nil {
+			writeError(w, http.StatusBadRequest, "worktree must be a boolean")
+			return
+		}
+		if enabled {
+			mountConfig["worktreeMount"] = containerDir
+		}
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"credentials": map[string]any{},
 		"volume_mounts": []any{map[string]any{
 			"driver": driver, "container_dir": containerDir, "mode": "rw", "device_type": "shared",
-			"device": map[string]any{"volume_id": id, "mount_config": map[string]string{"subdir": "/cf-volumes/" + id}},
+			"device": map[string]any{"volume_id": id, "mount_config": mountConfig},
 		}},
 	})
 }

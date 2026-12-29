@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/cloudfoundry/go-cfclient/v3/client"
 	"github.com/cloudfoundry/go-cfclient/v3/config"
 	"github.com/cloudfoundry/go-cfclient/v3/resource"
+	"github.com/cloudfoundry/juicefs-release/src/juicefs-acceptance-tests/internal/worktreed"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -34,6 +37,10 @@ type settings struct {
 	PlanName          string `json:"planName"`
 	SkipSSLValidation bool   `json:"skipSSLValidation"`
 	AppBinary         string `json:"appBinary"`
+	GitFixture        *struct {
+		URL, CA, Password, Address string
+		Port                       int
+	} `json:"gitFixture"`
 }
 
 func TestAcceptance(t *testing.T) {
@@ -59,7 +66,7 @@ var _ = Describe("a bound JuiceFS volume", func() {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, InsecureSkipVerify: cfg.SkipSSLValidation}
 		DeferCleanup(transport.CloseIdleConnections)
-		httpClient := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+		httpClient := &http.Client{Transport: transport, Timeout: 90 * time.Second}
 		options := []config.Option{config.UserPassword(cfg.Username, cfg.Password), config.HttpClient(httpClient), config.RequestTimeout(30 * time.Second)}
 		if cfg.SkipSSLValidation {
 			options = append(options, config.SkipTLSValidation())
@@ -110,6 +117,16 @@ var _ = Describe("a bound JuiceFS volume", func() {
 		space, err := cf.Spaces.Create(ctx, resource.NewSpaceCreate(name, org.GUID))
 		Expect(err).NotTo(HaveOccurred())
 		cleanup("space", func(ctx context.Context) (string, error) { return cf.Spaces.Delete(ctx, space.GUID) })
+		if f := cfg.GitFixture; f != nil {
+			By("allowing the test app to reach only the Git fixture port")
+			Expect(net.ParseIP(f.Address)).NotTo(BeNil())
+			Expect(f.Port).To(BeNumerically(">", 0))
+			group, err := cf.SecurityGroups.Create(ctx, &resource.SecurityGroupCreate{Name: name + "-git", Rules: []*resource.SecurityGroupRule{resource.NewSecurityGroupRuleTCP(f.Address, false).WithPorts(strconv.Itoa(f.Port))}})
+			Expect(err).NotTo(HaveOccurred())
+			cleanup("Git fixture security group", func(ctx context.Context) (string, error) { return cf.SecurityGroups.Delete(ctx, group.GUID) })
+			_, err = cf.SecurityGroups.BindRunningSecurityGroup(ctx, group.GUID, []string{space.GUID})
+			Expect(err).NotTo(HaveOccurred())
+		}
 
 		By("provisioning a managed JuiceFS service instance")
 		job, err := cf.ServiceInstances.CreateManaged(ctx, resource.NewServiceInstanceCreateManaged(name, space.GUID, plan.GUID))
@@ -126,9 +143,25 @@ var _ = Describe("a bound JuiceFS volume", func() {
 		appRequest := resource.NewAppCreate(name, space.GUID)
 		appRequest.Lifecycle = &resource.Lifecycle{Type: "buildpack", Data: resource.BuildpackLifecycle{Buildpacks: []string{"binary_buildpack"}, Stack: "cflinuxfs4"}}
 		appRequest.EnvironmentVariables = map[string]string{"TEST_TOKEN": token}
+		if f := cfg.GitFixture; f != nil {
+			appRequest.EnvironmentVariables["TEST_GIT_URL"] = f.URL
+			appRequest.EnvironmentVariables["TEST_GIT_CA"] = f.CA
+			appRequest.EnvironmentVariables["TEST_GIT_PASSWORD"] = f.Password
+			appRequest.EnvironmentVariables["TEST_WORKTREED_SOCKET"] = "/workspace/mcp.sock"
+		}
 		app, err := cf.Applications.Create(ctx, appRequest)
 		Expect(err).NotTo(HaveOccurred())
-		cleanup("application and its binding", func(ctx context.Context) (string, error) { return cf.Applications.Delete(ctx, app.GUID) })
+		var workspaceGUID string
+		DeferCleanup(func() {
+			c, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+			defer cancel()
+			job, err := cf.Applications.Delete(c, app.GUID)
+			wait(c, job, err)
+			if workspaceGUID != "" {
+				job, err = cf.ServiceInstances.Delete(c, workspaceGUID)
+				wait(c, job, err)
+			}
+		})
 		var buildGUID string
 		DeferCleanup(func() {
 			if CurrentSpecReport().Failed() {
@@ -140,6 +173,20 @@ var _ = Describe("a bound JuiceFS volume", func() {
 		})
 		job, _, err = cf.ServiceCredentialBindings.Create(ctx, resource.NewServiceCredentialBindingCreateApp(instance.GUID, app.GUID).WithJSONParameters(`{"mount":"/data"}`))
 		wait(ctx, job, err)
+		if cfg.GitFixture != nil {
+			By("binding a separate JuiceFS upper for the deployed worktree daemon")
+			workspaceName := name + "-worktree"
+			job, err = cf.ServiceInstances.CreateManaged(ctx, resource.NewServiceInstanceCreateManaged(workspaceName, space.GUID, plan.GUID))
+			wait(ctx, job, err)
+			wopts := client.NewServiceInstanceListOptions()
+			wopts.Names.EqualTo(workspaceName)
+			wopts.SpaceGUIDs.EqualTo(space.GUID)
+			workspace, e := cf.ServiceInstances.Single(ctx, wopts)
+			Expect(e).NotTo(HaveOccurred())
+			workspaceGUID = workspace.GUID
+			job, _, err = cf.ServiceCredentialBindings.Create(ctx, resource.NewServiceCredentialBindingCreateApp(workspace.GUID, app.GUID).WithJSONParameters(`{"mount":"/workspace","worktree":true}`))
+			wait(ctx, job, err)
+		}
 
 		By("uploading and staging the packaged static app")
 		pkg, err := cf.Packages.Create(ctx, resource.NewPackageCreate(app.GUID))
@@ -208,6 +255,12 @@ var _ = Describe("a bound JuiceFS volume", func() {
 			return err
 		}, 5*time.Minute, 2*time.Second).Should(Succeed())
 		Expect(identity).NotTo(BeEmpty())
+		if cfg.GitFixture != nil {
+			By("following the MCP Git auth skill from the bound app and checking out the protected WebDAV commit")
+			commit, err := request("POST", "/git-auth", "", 200)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(commit).To(Equal(worktreed.Commit))
+		}
 
 		By("posting a random GUID and reading it back")
 		var uuid [16]byte
@@ -230,6 +283,12 @@ var _ = Describe("a bound JuiceFS volume", func() {
 		data, err = request("GET", "/file", "", 200)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(data).To(Equal(guid))
+		if cfg.GitFixture != nil {
+			By("resuming the worktree through MCP and retrieving its persisted edit")
+			proof, err := request("POST", "/git-resume", "", 200)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(proof).To(Equal(worktreed.Proof))
+		}
 	}, SpecTimeout(25*time.Minute))
 })
 
@@ -305,20 +364,23 @@ func captureAppDiagnostics(ctx context.Context, cf *client.Client, appGUID, buil
 }
 
 func appArchive(path string) (*bytes.Reader, error) {
-	binary, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var buf bytes.Buffer
 	writer := zip.NewWriter(&buf)
-	header := &zip.FileHeader{Name: "test-app", Method: zip.Deflate}
-	header.SetMode(0755)
-	entry, err := writer.CreateHeader(header)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = entry.Write(binary); err != nil {
-		return nil, err
+	files := map[string]string{"test-app": path}
+	for name, source := range files {
+		binary, err := os.ReadFile(source)
+		if err != nil {
+			return nil, err
+		}
+		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		header.SetMode(0755)
+		entry, err := writer.CreateHeader(header)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = entry.Write(binary); err != nil {
+			return nil, err
+		}
 	}
 	procfile, err := writer.Create("Procfile")
 	if err != nil {

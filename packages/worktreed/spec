@@ -1,0 +1,10 @@
+---
+name: worktreed
+dependencies:
+- golang-1.25-linux
+files:
+- juicefs-acceptance-tests/go.mod
+- juicefs-acceptance-tests/go.sum
+- juicefs-acceptance-tests/vendor/**/*
+- juicefs-acceptance-tests/internal/worktreed/*.go
+- juicefs-acceptance-tests/cmd/worktreed/*.go

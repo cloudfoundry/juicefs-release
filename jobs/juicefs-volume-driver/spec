@@ -12,6 +12,7 @@ packages:
 - juicefs
 - juicefs-launcher
 - cf-volume-driver
+- worktreed
 - ca-certificates
 consumes:
 - name: azure_postgres_proxy
@@ -20,7 +21,16 @@ consumes:
 - name: juicefs_volume
   type: juicefs_mount
   properties: [juicefs.volume.name, juicefs.metadata, juicefs.storage]
+- name: git_fixture
+  type: webdav
+  optional: true
 properties:
+  juicefs.driver.worktree_repositories:
+    description: Operator-approved HTTPS Git repositories by alias. Empty disables worktreed for ordinary volume bindings.
+    default: {}
+  juicefs.driver.worktree_fixture:
+    description: Enable the repository linked from the WebDAV acceptance fixture.
+    default: false
   juicefs.driver.mount_root:
     description: Root directory for per-volume JuiceFS FUSE mounts on the cell.
     default: /var/vcap/data/juicefs-volume-driver/mounts
@@ -30,3 +40,24 @@ properties:
   juicefs.driver.cache_size_mib:
     description: Local disk read cache size in MiB per mounted volume on each cell. Set to 0 to disable the disk cache.
     default: 1024
+  juicefs.driver.attr_cache:
+    description: File attribute cache TTL, as a duration such as 5s or 500ms. Empty uses the JuiceFS default (1s).
+    default: ""
+  juicefs.driver.entry_cache:
+    description: File name lookup cache TTL, as a duration such as 5s or 500ms. Empty uses the JuiceFS default (1s).
+    default: ""
+  juicefs.driver.dir_entry_cache:
+    description: Directory name lookup cache TTL, as a duration such as 5s or 500ms. Empty uses the JuiceFS default (1s).
+    default: ""
+  juicefs.driver.negative_entry_cache:
+    description: Missing file or directory lookup cache TTL, as a duration such as 120s. Empty uses the JuiceFS default (disabled). A positive TTL can hide entries created through another mount until it expires.
+    default: ""
+  juicefs.driver.open_cache:
+    description: Open-file metadata cache TTL, as a duration such as 5s or 500ms. Empty uses the JuiceFS default (disabled). A positive TTL relaxes close-to-open consistency.
+    default: ""
+  juicefs.driver.writeback:
+    description: Stage file data on the cell and upload it asynchronously. Requires a local disk cache.
+    default: false
+  juicefs.driver.writeback_timeout_seconds:
+    description: Maximum time to wait for a writeback unmount or for app unmounts during BOSH drain.
+    default: 300

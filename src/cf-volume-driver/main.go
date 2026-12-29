@@ -25,25 +25,31 @@ const (
 )
 
 type volume struct {
-	Subdir     string `json:"subdir"`
-	Mountpoint string `json:"mountpoint,omitempty"`
-	MountCount int    `json:"mount_count,omitempty"`
-	cmd        process.Process
-	done       chan error
+	Subdir         string `json:"subdir"`
+	Mountpoint     string `json:"mountpoint,omitempty"`
+	MountCount     int    `json:"mount_count,omitempty"`
+	cmd            process.Process
+	done           chan error
+	unmounting     bool
+	workspace      *workspaceProcess
+	workspaceMount string
 }
 
 type driver struct {
-	mu              sync.Mutex
-	volumes         map[string]*volume
-	statePath       string
-	configPath      string
-	mountRoot       string
-	cacheRoot       string
-	baseConfig      map[string]any
-	stop            chan struct{}
-	processes       process.Factory
-	mounts          process.Mounts
-	shutdownTimeout time.Duration
+	mu                   sync.Mutex
+	volumes              map[string]*volume
+	statePath            string
+	configPath           string
+	mountRoot            string
+	cacheRoot            string
+	baseConfig           map[string]any
+	stop                 chan struct{}
+	processes            process.Factory
+	mounts               process.Mounts
+	shutdownTimeout      time.Duration
+	writeback            bool
+	writebackTimeout     time.Duration
+	worktreeRepositories map[string]string
 }
 
 type createRequest struct {
@@ -92,8 +98,9 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) != 1 {
-		log.Fatalf("usage: cf-volume-driver [--mount CONFIG.json MOUNTPOINT CACHEDIR]")
+	drain := len(os.Args) == 2 && os.Args[1] == "--drain"
+	if len(os.Args) != 1 && !drain {
+		log.Fatalf("usage: cf-volume-driver [--drain | --mount CONFIG.json MOUNTPOINT CACHEDIR]")
 	}
 	if baseConfigPath == "" {
 		baseConfigPath = "/var/vcap/jobs/juicefs-volume-driver/config/config.json"
@@ -101,6 +108,12 @@ func main() {
 	d, err := configuredDriver(baseConfigPath, "/var/vcap/data/juicefs-volume-driver/state.json")
 	if err != nil {
 		log.Fatal(err)
+	}
+	if drain {
+		if err := d.drain(); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if err := d.load(); err != nil {
 		log.Fatal("restore driver state:", err)
@@ -130,11 +143,34 @@ func main() {
 		}
 	case <-signals:
 		close(d.stop)
+		// Keep accepting final Unmount requests until Diego has stopped the
+		// writers. Detaching a host mount does not revoke app bind mounts.
+		if d.writeback {
+			// Synchronize with any Mount request that passed the stop check.
+			d.mu.Lock()
+			d.mu.Unlock()
+			for {
+				if err := d.drain(); err == nil {
+					break
+				} else {
+					log.Printf("shutdown incomplete; retrying: %v", err)
+					time.Sleep(time.Second)
+				}
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_ = server.Shutdown(ctx)
 		cancel()
 	}
-	d.unmountAll()
+	// Do not let a failed flush terminate the driver and orphan the mount.
+	for {
+		if err := d.unmountAll(); err != nil {
+			log.Printf("shutdown incomplete; retrying: %v", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		break
+	}
 }
 
 func configuredDriver(configPath, statePath string) (*driver, error) {
@@ -155,7 +191,32 @@ func configuredDriver(configPath, statePath string) (*driver, error) {
 	if mountRoot == "" || cacheRoot == "" {
 		return nil, errors.New("driver mount and cache paths are required")
 	}
-	return &driver{volumes: map[string]*volume{}, statePath: statePath, configPath: configPath, mountRoot: mountRoot, cacheRoot: cacheRoot, baseConfig: cfg, stop: make(chan struct{})}, nil
+	writeback, ok := volumeConfig["writeback"].(bool)
+	if volumeConfig["writeback"] != nil && !ok {
+		return nil, errors.New("volume.writeback must be a boolean")
+	}
+	if writeback && (!filepath.IsAbs(cacheRoot) || strings.ContainsAny(cacheRoot, ":,")) {
+		return nil, errors.New("writeback requires a single absolute cache directory")
+	}
+	timeout := 300 * time.Second
+	if raw, exists := cfg["writebackTimeoutSeconds"]; exists {
+		seconds, ok := raw.(float64)
+		if !ok || seconds < 1 || seconds > 86400 || seconds != float64(int(seconds)) {
+			return nil, errors.New("writebackTimeoutSeconds must be an integer between 1 and 86400")
+		}
+		timeout = time.Duration(seconds) * time.Second
+	}
+	repositories := map[string]string{}
+	if raw, ok := cfg["worktreeRepositories"].(map[string]any); ok {
+		for key, value := range raw {
+			if repo, ok := value.(string); ok {
+				repositories[key] = repo
+			} else {
+				return nil, errors.New("worktree repository URL must be a string")
+			}
+		}
+	}
+	return &driver{volumes: map[string]*volume{}, statePath: statePath, configPath: configPath, mountRoot: mountRoot, cacheRoot: cacheRoot, baseConfig: cfg, stop: make(chan struct{}), writeback: writeback, writebackTimeout: timeout, worktreeRepositories: repositories}, nil
 }
 
 func (d *driver) routes() http.Handler {
@@ -289,11 +350,26 @@ func (d *driver) load() error {
 
 func (d *driver) recoverMounts() error {
 	for id, v := range d.volumes {
+		if stale, err := isMounted(filepath.Join(workspaceRoot(id), "view")); err != nil {
+			return err
+		} else if stale {
+			return fmt.Errorf("recover workspace %s: stale shared mount; stop old writers and unmount first", id)
+		}
 		mounted, err := d.mountSystem().Mounted(filepath.Join(d.mountRoot, id))
 		if err != nil {
 			return err
 		}
 		if mounted {
+			previousWriteback, err := d.previousMountWriteback(id)
+			if err != nil {
+				return fmt.Errorf("recover JuiceFS mount %s: %w", id, err)
+			}
+			if d.writeback || previousWriteback {
+				return fmt.Errorf("recover JuiceFS mount %s: previous client may still have writers; stop them and flush the mount first", id)
+			}
+			if pending, err := hasStagedWrites(filepath.Join(d.cacheRoot, id)); err != nil || pending {
+				return fmt.Errorf("recover JuiceFS mount %s: check for staged writes before unmounting (scan error: %v)", id, err)
+			}
 			// A cell reboot or driver restart may leave mountinfo state while the
 			// old process is gone. Do not invent a live refcount; future Mount
 			// calls below will create a fresh foreground client after cleanup.
@@ -346,6 +422,20 @@ func (d *driver) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if d.volumes[req.Name] == nil {
 		d.volumes[req.Name] = &volume{Subdir: subdir}
 	}
+	if d.volumes[req.Name].MountCount == 0 {
+		d.volumes[req.Name].workspaceMount = ""
+	}
+	if mount, ok := req.Opts["worktreeMount"].(string); ok {
+		if !filepath.IsAbs(mount) || filepath.Clean(mount) != mount || len(d.worktreeRepositories) == 0 || d.writeback {
+			write(w, errorResponse{Err: "worktree mount is not enabled or incompatible with writeback"})
+			return
+		}
+		if d.volumes[req.Name].MountCount > 0 {
+			write(w, errorResponse{Err: "worktree volume already has a writer on this cell"})
+			return
+		}
+		d.volumes[req.Name].workspaceMount = mount
+	}
 	if err := d.save(); err != nil {
 		write(w, errorResponse{Err: err.Error()})
 		return
@@ -362,6 +452,16 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v := d.volumes[req.Name]
+	select {
+	case <-d.stop:
+		write(w, mountResponse{Err: "driver shutting down"})
+		return
+	default:
+	}
+	if v != nil && v.unmounting {
+		write(w, mountResponse{Err: "volume is being unmounted; retry later"})
+		return
+	}
 	if v == nil {
 		write(w, mountResponse{Err: "volume must be created before it is mounted"})
 		return
@@ -371,8 +471,16 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.MountCount > 0 && v.cmd != nil {
+		if v.workspace != nil {
+			write(w, mountResponse{Err: "worktree volume already has a writer on this cell"})
+			return
+		}
 		select {
 		case err := <-v.done:
+			if d.writeback {
+				write(w, mountResponse{Err: fmt.Sprintf("previous JuiceFS mount exited (%v); unmount before retrying", err)})
+				return
+			}
 			v.cmd = nil
 			v.done = nil
 			if err != nil {
@@ -393,6 +501,12 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 
 	mountpoint := filepath.Join(d.mountRoot, req.Name)
 	cache := filepath.Join(d.cacheRoot, req.Name)
+	if !d.writeback {
+		if pending, err := hasStagedWrites(cache); err != nil || pending {
+			write(w, mountResponse{Err: fmt.Sprintf("cannot mount without writeback: check staged writes in %s (scan error: %v)", cache, err)})
+			return
+		}
+	}
 	if err := os.MkdirAll(mountpoint, 0755); err != nil {
 		write(w, mountResponse{Err: err.Error()})
 		return
@@ -423,8 +537,10 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 	v.cmd = cmd
 	v.done = make(chan error, 1)
 	go func(done chan error) {
-		done <- cmd.Wait()
+		defer close(done)
+		err := cmd.Wait()
 		cleanupConfig()
+		done <- err
 	}(v.done)
 	if err := d.waitMounted(mountpoint, v.done, 15*time.Second); err != nil {
 		_ = cmd.Signal(syscall.SIGTERM)
@@ -433,12 +549,28 @@ func (d *driver) handleMount(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Mountpoint, v.MountCount = mountpoint, 1
 	if err := d.save(); err != nil {
-		_ = cmd.Signal(syscall.SIGTERM)
-		v.MountCount = 0
+		// The mount has not been handed out, but it may be uploading blocks
+		// recovered from a previous client. Keep it alive for a retry.
+		if !d.writeback {
+			_ = cmd.Signal(syscall.SIGTERM)
+			v.MountCount = 0
+		}
 		write(w, mountResponse{Err: err.Error()})
 		return
 	}
-	write(w, mountResponse{Mountpoint: mountpoint})
+	if v.workspaceMount != "" {
+		wproc, err := d.startWorkspace(req.Name, mountpoint, v.workspaceMount)
+		if err != nil {
+			_ = cmd.Signal(syscall.SIGTERM)
+			<-v.done
+			v.cmd, v.done, v.MountCount, v.Mountpoint = nil, nil, 0, ""
+			write(w, mountResponse{Err: err.Error()})
+			return
+		}
+		v.workspace = wproc
+		v.Mountpoint = wproc.view
+	}
+	write(w, mountResponse{Mountpoint: v.Mountpoint})
 }
 
 func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
@@ -458,6 +590,10 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
+	if v.unmounting {
+		write(w, errorResponse{Err: "volume is being unmounted; retry later"})
+		return
+	}
 	if v.MountCount > 1 {
 		v.MountCount--
 		if err := d.save(); err != nil {
@@ -468,7 +604,21 @@ func (d *driver) handleUnmount(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
-	if v.cmd != nil {
+	if err := v.stopWorkspace(); err != nil {
+		write(w, errorResponse{Err: err.Error()})
+		return
+	}
+	if d.writeback {
+		v.unmounting = true
+		d.mu.Unlock()
+		err := d.stopWritebackMount(req.Name, v.done)
+		d.mu.Lock()
+		v.unmounting = false
+		if err != nil {
+			write(w, errorResponse{Err: err.Error()})
+			return
+		}
+	} else if v.cmd != nil {
 		_ = v.cmd.Signal(syscall.SIGTERM)
 		select {
 		case <-v.done:
@@ -498,9 +648,15 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 		write(w, errorResponse{})
 		return
 	}
-	if v.MountCount > 0 {
+	if v.MountCount > 0 || v.unmounting {
 		write(w, errorResponse{Err: "cannot remove a mounted volume"})
 		return
+	}
+	if d.writeback {
+		if pending, err := hasStagedWrites(filepath.Join(d.cacheRoot, req.Name)); err != nil || pending {
+			write(w, errorResponse{Err: fmt.Sprintf("cannot remove volume with unverified staged writes (scan error: %v)", err)})
+			return
+		}
 	}
 	delete(d.volumes, req.Name)
 	if err := d.save(); err != nil {
@@ -511,23 +667,52 @@ func (d *driver) handleRemove(w http.ResponseWriter, r *http.Request) {
 	write(w, errorResponse{})
 }
 
-func (d *driver) unmountAll() {
+func (d *driver) unmountAll() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, v := range d.volumes {
-		if v.cmd == nil {
+	var errs error
+	ids := make([]string, 0, len(d.volumes))
+	for id := range d.volumes {
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
+		v := d.volumes[id]
+		if v == nil {
 			continue
 		}
-		_ = v.cmd.Signal(syscall.SIGTERM)
-		select {
-		case <-v.done:
-		case <-time.After(d.processShutdownTimeout()):
-			_ = v.cmd.Kill()
-			<-v.done
+		if v.unmounting {
+			errs = errors.Join(errs, fmt.Errorf("volume %s still unmounting", id))
+			continue
+		}
+		if v.cmd == nil && !d.writeback {
+			continue
+		}
+		if err := v.stopWorkspace(); err != nil {
+			errs = errors.Join(errs, err)
+			continue
+		}
+		if d.writeback {
+			v.unmounting = true
+			d.mu.Unlock()
+			err := d.stopWritebackMount(id, v.done)
+			d.mu.Lock()
+			v.unmounting = false
+			if err != nil {
+				errs = errors.Join(errs, err)
+				continue
+			}
+		} else {
+			_ = v.cmd.Signal(syscall.SIGTERM)
+			select {
+			case <-v.done:
+			case <-time.After(d.processShutdownTimeout()):
+				_ = v.cmd.Kill()
+				<-v.done
+			}
 		}
 		v.cmd, v.done, v.MountCount, v.Mountpoint = nil, nil, 0, ""
 	}
-	_ = d.save()
+	return errors.Join(errs, d.save())
 }
 
 func (d *driver) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -557,6 +742,10 @@ func (d *driver) handlePath(w http.ResponseWriter, r *http.Request) {
 	v := d.volumes[req.Name]
 	if v == nil || v.Mountpoint == "" {
 		write(w, mountResponse{Err: "volume is not mounted"})
+		return
+	}
+	if v.unmounting {
+		write(w, mountResponse{Err: "volume is being unmounted; retry later"})
 		return
 	}
 	write(w, mountResponse{Mountpoint: v.Mountpoint})
@@ -610,7 +799,7 @@ func (d *driver) processShutdownTimeout() time.Duration {
 }
 
 func (hostMounts) Mounted(path string) (bool, error) { return isMounted(path) }
-func (hostMounts) Unmount(path string) error         { return syscall.Unmount(path, syscall.MNT_DETACH) }
+func (hostMounts) Unmount(path string) error         { return syscall.Unmount(path, 0) }
 
 func (d *driver) mountSystem() process.Mounts {
 	if d.mounts != nil {

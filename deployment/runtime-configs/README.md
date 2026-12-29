@@ -43,6 +43,85 @@ The default is `1024` MiB; `0` disables the local disk cache. Budget cell disk
 space across all volumes mounted there. The setting takes effect when the driver
 mounts a volume and does not change the broker mount or service plan quotas.
 
+### Singleton worktrees
+
+Set `juicefs.driver.worktree_repositories` on the cell job to an alias-to-HTTPS
+URL mapping. Bind a dedicated service instance with `{"mount":"/workspace",
+"worktree":true}`. The cell publishes `/workspace/mcp.sock`; `checkout` takes
+an allowed alias, a workspace name, and a full commit SHA. `worktreed` keeps a
+local base checkout and puts the writable overlay and revision record on the
+bound JuiceFS volume. Use one active app per instance, stop it before moving
+cells, and leave writeback disabled for these bindings. The driver rejects a
+second mount on the same cell; cross-cell exclusion requires orderly handoff.
+
+The feature uses the `ubuntu-noble` amd64 worktreed package. Private HTTPS
+repositories use the one-shot credential socket returned by the MCP skill;
+the app stack needs Git and OpenBSD netcat to run the skill command. The local
+seed is cell-local; the first checkout on a cell fetches from upstream.
+
+### Metadata cache
+
+Set these properties on the `juicefs-volume-driver` **job** in the
+runtime-config. They apply when the driver mounts a volume on a Diego cell.
+Omit a property to use the JuiceFS default, or set a quoted, non-negative
+duration such as `"500ms"`, `"5s"`, or `"0s"` (disabled).
+
+| Property under `juicefs.driver` | JuiceFS flag | Default | Caches |
+| --- | --- | --- | --- |
+| `attr_cache` | `--attr-cache` | `1s` | File attributes such as size and modification time |
+| `entry_cache` | `--entry-cache` | `1s` | File name lookups |
+| `dir_entry_cache` | `--dir-entry-cache` | `1s` | Directory name lookups (not directory listings) |
+| `negative_entry_cache` | `--negative-entry-cache` | `0s` | Lookups of missing files and directories |
+| `open_cache` | `--open-cache` | `0s` | File metadata reused on open |
+
+For example, to benchmark repeated reads of a read-only checkout:
+
+```yaml
+properties:
+  juicefs:
+    driver:
+      attr_cache: "5s"
+      entry_cache: "5s"
+      dir_entry_cache: "5s"
+      open_cache: "0s"
+```
+
+These settings can reduce repeated metadata lookups, but they do not remove
+the metadata writes required to create files during a fresh checkout. Longer
+TTLs can delay visibility of changes from other mounts. Keep the defaults for
+shared writable workspaces; a positive `open_cache` TTL relaxes close-to-open
+consistency. For a singleton workspace whose writes all go through the same
+mount, try `"60s"` for the three positive TTLs and `"120s"` for
+`negative_entry_cache`. A positive negative-lookup TTL can hide files created
+from another mount until it expires. Stop the old writer before moving a
+workspace to another cell.
+
+### Writeback for small-file workloads
+
+Set `juicefs.driver.writeback: true` on the `juicefs-volume-driver` job to
+stage writes on the cell and upload them asynchronously. It defaults to `false`
+and requires a positive `juicefs.driver.cache_size_mib`. Budget additional
+space for staged writes: the read-cache setting is not a staging quota.
+
+After Diego stops the app and releases the final reference on the cell, the
+driver waits for the staged blocks to upload, then performs a regular unmount.
+During BOSH drain, the driver stays available for Diego's evacuation and waits
+for the cell's volume mounts and staging files to disappear. Set
+`juicefs.driver.writeback_timeout_seconds` (default `300`) to bound each wait.
+A timeout or a busy mount fails the unmount or drain; the driver does not force
+an unmount. An orderly driver stop also waits for Diego's unmount requests.
+Stop apps or evacuate the cell before manually stopping the driver.
+
+Writeback can improve write-heavy checkouts but does not reduce metadata
+round trips. A new app on another cell can start before the old cell's final
+unmount; use application-level coordination if it must read the old app's last
+writes immediately. Sudden cell loss can lose staged data. If a drain reports
+pending writes, keep the cell and its cache, check backend availability, and
+retry after the client has uploaded the backlog. If the mount client has exited
+and no writers remain, remount with writeback and the same cache directory to
+let JuiceFS replay staging before retrying. Do not remove the cache to clear a
+failed drain.
+
 ### Azure managed identities
 
 Apply [`operations/use-azure-managed-identities.yml`](operations/use-azure-managed-identities.yml)

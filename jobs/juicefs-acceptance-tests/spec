@@ -8,6 +8,9 @@ packages:
 - juicefs-acceptance-tests
 - ca-certificates
 consumes:
+- name: git_fixture
+  type: webdav
+  optional: true
 properties:
   juicefs.acceptance.apps_domain:
     description: Shared CF application domain used for the test route.

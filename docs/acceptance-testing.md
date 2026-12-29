@@ -8,6 +8,30 @@ It provisions and binds a volume to an app, writes a random value to a file,
 restarts the app, and verifies the value is still available. This exercises the
 service broker, volume driver, and persistence across app restarts.
 
+CI also enables a tiny, read-only Git fixture on the existing WebDAV server
+with `deployment/operations/misc/enable-git-credential-fixture.yml`. The fixture
+has its own Basic Auth credential. The errand passes that credential to the
+bound app as `TEST_GIT_PASSWORD`, along with the fixture URL and CA.
+
+The app binds a second JuiceFS instance at `/workspace` with `worktree: true`.
+The cell driver starts the packaged `worktreed` daemon and exposes its Unix
+socket in that binding. The app calls `checkout`, reads the auth skill, and
+executes the returned command unchanged. The command pipes `git credential
+fill` into a one-shot socket using OpenBSD netcat. A tiny Git helper in the
+app supplies the fixture password. The app verifies the pinned commit, file
+contents, and removal of the credential socket. It does not print the helper's
+output. The acceptance stack (`cflinuxfs4`) supplies Git and OpenBSD netcat.
+The errand binds a temporary running security group to the test space for the
+fixture's IP and port only.
+
+This covers credential delivery, real Git checkout, and visibility of the
+resulting overlay inside a running CF app. The app writes through the overlay,
+then resumes it through MCP after restart and reads the persisted edit. The
+original `/data` binding still tests ordinary volume persistence across restart.
+The daemon's Ginkgo suite uses a Counterfeiter
+checkout fake; `internal/testapp` also exercises the real Git pipeline against
+a local TLS-protected copy of the fixture.
+
 The workflow can also be run locally from a disposable environment. Its commands
 are in [`scripts/acceptance/run`](../scripts/acceptance/run).
 

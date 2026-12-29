@@ -66,12 +66,14 @@ case "${1:-}" in
       -o deployment/operations/misc/ibosh-bosh-dns-fix.yml \
       -o deployment/operations/misc/ibosh-cf-credentials.yml \
       -o deployment/operations/misc/ibosh-acceptance.yml \
+      -o deployment/operations/misc/enable-git-credential-fixture.yml \
       -o deployment/operations/misc/skip-cf-api-tls-validation.yml \
       -v juicefs_cf_system_domain="$domain" \
       -v juicefs_release_version="$version" \
       -v acceptance_stemcell_version="$stemcell" \
       -v acceptance_dns_aliases_version="$aliases"
     bosh update-config --type=runtime --name=juicefs deployment/runtime-configs/instant-bosh/juicefs-volume-driver.yml \
+      -o deployment/runtime-configs/operations/enable-worktree-fixture.yml \
       -v juicefs_release_version="$version"
     bosh -d cf deploy "$work/cf.yml" \
       -o deployment/operations/cf/non-ha-validation.yml \
