@@ -3,6 +3,7 @@ package worktreed
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -402,6 +403,10 @@ func (g Git) Checkout(ctx context.Context, repo, sha, worktree string, credentia
 		options.CABundle, err = os.ReadFile(g.CAFile)
 		if err != nil {
 			return fmt.Errorf("read repository CA: %w", err)
+		}
+		// An unset BOSH CA may render as a whitespace-only file.
+		if len(bytes.TrimSpace(options.CABundle)) == 0 {
+			options.CABundle = nil
 		}
 	}
 	if credential.Username != "" {
